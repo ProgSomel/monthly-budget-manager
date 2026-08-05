@@ -833,6 +833,14 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
       .sort((a, b) => b.total - a.total);
   }, [txns]);
 
+  // Feeds the <datalist> so the person field suggests names already used for
+  // this bucket, while staying a free-text input for new names.
+  const knownPersons = useMemo(
+    () => [...new Set(txns.map((t) => t.person).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    [txns]
+  );
+  const personListId = `${type}-person-list`;
+
   const canAdd = amount && parseFloat(amount) > 0 && person.trim() && date;
 
   const submitAdd = async () => {
@@ -902,6 +910,12 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
           </button>
         </div>
 
+        {/* Feeds both the add and edit person inputs via list={personListId} —
+            lets them suggest names you've already used while staying free-text. */}
+        <datalist id={personListId}>
+          {knownPersons.map((p) => <option key={p} value={p} />)}
+        </datalist>
+
         {/* Add form */}
         <div className="px-5 py-4 border-b border-stone-100 flex-shrink-0">
           {addError && (
@@ -915,7 +929,7 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
                 onKeyDown={(e) => e.key === "Enter" && submitAdd()}
                 className="w-full pl-7 pr-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
             </div>
-            <input type="text" placeholder="Person's name" value={person}
+            <input type="text" placeholder="Person's name" value={person} list={personListId}
               onChange={(e) => setPerson(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && submitAdd()}
               className="w-full px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
@@ -961,7 +975,7 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
                             <input type="number" inputMode="decimal" value={editAmount}
                               onChange={(e) => setEditAmount(e.target.value)}
                               className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-                            <input type="text" placeholder="Person's name" value={editPerson}
+                            <input type="text" placeholder="Person's name" value={editPerson} list={personListId}
                               onChange={(e) => setEditPerson(e.target.value)}
                               className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
                           </div>
