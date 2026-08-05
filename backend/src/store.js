@@ -47,7 +47,7 @@ export async function updateTransaction(userId, id, { amount, category, person, 
     updates.date = date;
     updates.month = date.slice(0, 7);
   }
-  const doc = await Transaction.findOneAndUpdate({ _id: id, userId }, updates, { new: true });
+  const doc = await Transaction.findOneAndUpdate({ _id: id, userId }, updates, { returnDocument: "after" });
   return doc ? doc.toJSON() : null;
 }
 

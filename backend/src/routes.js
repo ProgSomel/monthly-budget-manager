@@ -126,8 +126,8 @@ router.post("/transactions", async (req, res, next) => {
   }
 });
 
-// Edits a transaction's amount/person/date in place — currently only used by
-// the Lent/Borrowed modal, but not restricted to those types on the server.
+// Edits a transaction's amount/person/date/note in place — currently only
+// used by the Lent/Borrowed modal, but not restricted to those types on the server.
 router.put("/transactions/:id", async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -152,6 +152,10 @@ router.put("/transactions/:id", async (req, res, next) => {
         return res.status(400).json({ error: "date must be YYYY-MM-DD" });
       }
       updates.date = body.date;
+    }
+    if (body.note !== undefined) {
+      if (typeof body.note !== "string") return res.status(400).json({ error: "note must be a string" });
+      updates.note = body.note.trim();
     }
     if (Object.keys(updates).length === 0) {
       return res.status(400).json({ error: "nothing to update" });

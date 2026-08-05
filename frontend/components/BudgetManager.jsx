@@ -235,9 +235,9 @@ export default function BudgetManager() {
   const closeLedger = () => setLedger(null);
   const setLedgerList = (type) => (type === "lent" ? setLentTxns : setBorrowedTxns);
 
-  const addLedgerEntry = async (type, { amount, person, date }) => {
+  const addLedgerEntry = async (type, { amount, person, date, note }) => {
     const month = date.slice(0, 7);
-    const saved = await api.createTransaction({ month, type, amount, person, note: "", date });
+    const saved = await api.createTransaction({ month, type, amount, person, note: note || "", date });
     setLedgerList(type)((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
     if (month === monthParam(current)) {
       setTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
@@ -802,6 +802,7 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
 
   const [amount, setAmount] = useState("");
   const [person, setPerson] = useState("");
+  const [note, setNote] = useState("");
   const [date, setDate] = useState(() => isoDate(new Date()));
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState("");
@@ -809,9 +810,28 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
   const [editingId, setEditingId] = useState(null);
   const [editAmount, setEditAmount] = useState("");
   const [editPerson, setEditPerson] = useState("");
+  const [editNote, setEditNote] = useState("");
   const [editDate, setEditDate] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState("");
+
+  // Grouped "person's name wise" list: each unique person gets their own
+  // section with a running subtotal, entries listed underneath.
+  const groups = useMemo(() => {
+    const map = new Map();
+    for (const t of txns) {
+      const key = t.person || "Unknown";
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(t);
+    }
+    return Array.from(map.entries())
+      .map(([personName, entries]) => ({
+        person: personName,
+        entries,
+        total: entries.reduce((s, e) => s + e.amount, 0),
+      }))
+      .sort((a, b) => b.total - a.total);
+  }, [txns]);
 
   const canAdd = amount && parseFloat(amount) > 0 && person.trim() && date;
 
@@ -820,9 +840,10 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
     setAdding(true);
     setAddError("");
     try {
-      await onAdd(type, { amount: parseFloat(amount), person: person.trim(), date });
+      await onAdd(type, { amount: parseFloat(amount), person: person.trim(), note: note.trim(), date });
       setAmount("");
       setPerson("");
+      setNote("");
       setDate(isoDate(new Date()));
     } catch (e) {
       setAddError(e.message || "Could not add entry");
@@ -835,6 +856,7 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
     setEditingId(t.id);
     setEditAmount(String(t.amount));
     setEditPerson(t.person || "");
+    setEditNote(t.note || "");
     setEditDate(t.date);
     setEditError("");
   };
@@ -846,7 +868,9 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
     setSavingEdit(true);
     setEditError("");
     try {
-      await onEdit(type, id, { amount: parseFloat(editAmount), person: editPerson.trim(), date: editDate });
+      await onEdit(type, id, {
+        amount: parseFloat(editAmount), person: editPerson.trim(), note: editNote.trim(), date: editDate,
+      });
       setEditingId(null);
     } catch (e) {
       setEditError(e.message || "Could not save changes");
@@ -896,6 +920,10 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
               onKeyDown={(e) => e.key === "Enter" && submitAdd()}
               className="w-full px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
           </div>
+          <input type="text" placeholder="Note (optional)" value={note}
+            onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && submitAdd()}
+            className="w-full mb-2 px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
           <div className="flex gap-2">
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
               className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
@@ -910,66 +938,79 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
         <div className="overflow-y-auto flex-1">
           {loading ? (
             <div className="p-8 text-center text-sm text-slate-400">Loading…</div>
-          ) : txns.length === 0 ? (
+          ) : groups.length === 0 ? (
             <div className="p-10 text-center">
               <div className="text-sm text-slate-500 font-medium">No {meta.label.toLowerCase()} logged yet.</div>
             </div>
           ) : (
-            <ul className="divide-y divide-stone-100">
-              {txns.map((t) => (
-                <li key={t.id} className="px-5 py-3 group">
-                  {editingId === t.id ? (
-                    <div className="space-y-2">
-                      {editError && (
-                        <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{editError}</div>
-                      )}
-                      <div className="grid grid-cols-2 gap-2">
-                        <input type="number" inputMode="decimal" value={editAmount}
-                          onChange={(e) => setEditAmount(e.target.value)}
-                          className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-                        <input type="text" value={editPerson}
-                          onChange={(e) => setEditPerson(e.target.value)}
-                          className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                      </div>
-                      <div className="flex gap-2 items-center">
-                        <input type="date" value={editDate}
-                          onChange={(e) => setEditDate(e.target.value)}
-                          className="flex-1 px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                        <button onClick={() => saveEdit(t.id)} disabled={savingEdit} aria-label="Save"
-                          className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
-                          <Check size={14} />
-                        </button>
-                        <button onClick={cancelEdit} disabled={savingEdit} aria-label="Cancel"
-                          className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
-                          <X size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-3">
-                      <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: meta.hex }} />
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-medium text-slate-800 truncate">{t.person}</div>
-                        <div className="text-xs text-slate-400">
-                          {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
+            groups.map(({ person: personName, entries, total: personTotal }) => (
+              <div key={personName}>
+                <div className="flex items-center justify-between px-5 py-2 bg-stone-50 border-b border-stone-100 sticky top-0">
+                  <span className="text-xs font-semibold text-slate-600 truncate">{personName}</span>
+                  <span className="text-xs font-semibold flex-shrink-0" style={{ ...display, color: meta.hex }}>{fmt(personTotal)}</span>
+                </div>
+                <ul className="divide-y divide-stone-100">
+                  {entries.map((t) => (
+                    <li key={t.id} className="px-5 py-3 group">
+                      {editingId === t.id ? (
+                        <div className="space-y-2">
+                          {editError && (
+                            <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{editError}</div>
+                          )}
+                          <div className="grid grid-cols-2 gap-2">
+                            <input type="number" inputMode="decimal" value={editAmount}
+                              onChange={(e) => setEditAmount(e.target.value)}
+                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
+                            <input type="text" placeholder="Person's name" value={editPerson}
+                              onChange={(e) => setEditPerson(e.target.value)}
+                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                          </div>
+                          <input type="text" placeholder="Note (optional)" value={editNote}
+                            onChange={(e) => setEditNote(e.target.value)}
+                            className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                          <div className="flex gap-2 items-center">
+                            <input type="date" value={editDate}
+                              onChange={(e) => setEditDate(e.target.value)}
+                              className="flex-1 px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                            <button onClick={() => saveEdit(t.id)} disabled={savingEdit} aria-label="Save"
+                              className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
+                              <Check size={14} />
+                            </button>
+                            <button onClick={cancelEdit} disabled={savingEdit} aria-label="Cancel"
+                              className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
+                              <X size={14} />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                      <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>{fmt(t.amount)}</div>
-                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                        <button onClick={() => startEdit(t)} aria-label="Edit transaction"
-                          className="text-slate-300 hover:text-teal-600 focus:outline-none">
-                          <Pencil size={15} />
-                        </button>
-                        <button onClick={() => onDelete(type, t.id)} aria-label="Delete transaction"
-                          className="text-slate-300 hover:text-rose-500 focus:outline-none">
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
+                      ) : (
+                        <div className="flex items-center gap-3">
+                          <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: meta.hex }} />
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-medium text-slate-800 truncate">
+                              {t.note || <span className="text-slate-400 italic">No note</span>}
+                            </div>
+                            <div className="text-xs text-slate-400">
+                              {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
+                            </div>
+                          </div>
+                          <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>{fmt(t.amount)}</div>
+                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                            <button onClick={() => startEdit(t)} aria-label="Edit transaction"
+                              className="text-slate-300 hover:text-teal-600 focus:outline-none">
+                              <Pencil size={15} />
+                            </button>
+                            <button onClick={() => onDelete(type, t.id)} aria-label="Delete transaction"
+                              className="text-slate-300 hover:text-rose-500 focus:outline-none">
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))
           )}
         </div>
       </div>
