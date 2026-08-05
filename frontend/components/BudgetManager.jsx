@@ -85,6 +85,16 @@ export default function BudgetManager() {
   const [note, setNote] = useState("");
   const [date, setDate] = useState(() => isoDate(new Date()));
 
+  // Inline edit state for an Income/Expense row in the Transactions list —
+  // Savings/Investment/Lent/Borrowed are edited through their own modals instead.
+  const [editingTxnId, setEditingTxnId] = useState(null);
+  const [editTxnAmount, setEditTxnAmount] = useState("");
+  const [editTxnCategory, setEditTxnCategory] = useState("");
+  const [editTxnNote, setEditTxnNote] = useState("");
+  const [editTxnDate, setEditTxnDate] = useState("");
+  const [savingTxnEdit, setSavingTxnEdit] = useState(false);
+  const [txnEditError, setTxnEditError] = useState("");
+
   useEffect(() => {
     (async () => {
       try {
@@ -179,6 +189,40 @@ export default function BudgetManager() {
     } catch (e) {
       console.error("Could not delete transaction:", e);
       setTxns(prev); // roll back on failure
+    }
+  };
+
+  const startEditTxn = (t) => {
+    setEditingTxnId(t.id);
+    setEditTxnAmount(String(t.amount));
+    setEditTxnCategory(t.category);
+    setEditTxnNote(t.note || "");
+    setEditTxnDate(t.date);
+    setTxnEditError("");
+  };
+
+  const cancelEditTxn = () => setEditingTxnId(null);
+
+  const saveEditTxn = async (id) => {
+    if (!editTxnAmount || parseFloat(editTxnAmount) <= 0 || !editTxnDate) return;
+    setSavingTxnEdit(true);
+    setTxnEditError("");
+    try {
+      const updated = await api.updateTransaction(id, {
+        amount: parseFloat(editTxnAmount), category: editTxnCategory, note: editTxnNote.trim(), date: editTxnDate,
+      });
+      setTxns((list) => {
+        // A date edit can push the entry into a different month than the one
+        // currently being viewed — it then no longer belongs in this list.
+        if (updated.month !== monthParam(current)) return list.filter((t) => t.id !== id);
+        return list.map((t) => (t.id === id ? updated : t)).sort((a, b) => b.date.localeCompare(a.date));
+      });
+      setEditingTxnId(null);
+    } catch (e) {
+      console.error("Could not save changes:", e);
+      setTxnEditError(e.message || "Could not save changes");
+    } finally {
+      setSavingTxnEdit(false);
     }
   };
 
@@ -579,6 +623,47 @@ export default function BudgetManager() {
                   {txns.map((t) => {
                     const meta = metaFor(t.type);
                     const isLedger = t.type === "lent" || t.type === "borrowed";
+                    // Savings/Investment/Lent/Borrowed are edited through their own
+                    // all-time modals (opened from the banner tiles) instead.
+                    const isInlineEditable = t.type === "income" || t.type === "expense";
+
+                    if (isInlineEditable && editingTxnId === t.id) {
+                      return (
+                        <li key={t.id} className="px-5 py-3">
+                          <div className="space-y-2">
+                            {txnEditError && (
+                              <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{txnEditError}</div>
+                            )}
+                            <div className="grid grid-cols-2 gap-2">
+                              <input type="number" inputMode="decimal" value={editTxnAmount}
+                                onChange={(e) => setEditTxnAmount(e.target.value)}
+                                className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
+                              <select value={editTxnCategory} onChange={(e) => setEditTxnCategory(e.target.value)}
+                                className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-600">
+                                {CATEGORIES[t.type].map((c) => <option key={c} value={c}>{c}</option>)}
+                              </select>
+                            </div>
+                            <input type="text" placeholder="Note (optional)" value={editTxnNote}
+                              onChange={(e) => setEditTxnNote(e.target.value)}
+                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                            <div className="flex gap-2 items-center">
+                              <input type="date" value={editTxnDate}
+                                onChange={(e) => setEditTxnDate(e.target.value)}
+                                className="flex-1 px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                              <button onClick={() => saveEditTxn(t.id)} disabled={savingTxnEdit} aria-label="Save"
+                                className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
+                                <Check size={14} />
+                              </button>
+                              <button onClick={cancelEditTxn} disabled={savingTxnEdit} aria-label="Cancel"
+                                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
+                                <X size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    }
+
                     return (
                       <li key={t.id} className="flex items-center gap-3 px-5 py-3 group">
                         <span className="w-2 h-2 rounded-full flex-shrink-0"
@@ -595,10 +680,18 @@ export default function BudgetManager() {
                         <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
                           {t.type === "income" || t.type === "borrowed" || t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
                         </div>
-                        <button onClick={() => removeTxn(t.id)} aria-label="Delete transaction"
-                          className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">
-                          <Trash2 size={16} />
-                        </button>
+                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                          {isInlineEditable && (
+                            <button onClick={() => startEditTxn(t)} aria-label="Edit transaction"
+                              className="text-slate-300 hover:text-teal-600 focus:outline-none">
+                              <Pencil size={15} />
+                            </button>
+                          )}
+                          <button onClick={() => removeTxn(t.id)} aria-label="Delete transaction"
+                            className="text-slate-300 hover:text-rose-500 focus:outline-none">
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
                       </li>
                     );
                   })}

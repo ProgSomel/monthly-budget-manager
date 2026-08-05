@@ -126,8 +126,9 @@ router.post("/transactions", async (req, res, next) => {
   }
 });
 
-// Edits a transaction's amount/person/date/note in place — currently only
-// used by the Lent/Borrowed modal, but not restricted to those types on the server.
+// Edits a transaction's amount/category/person/date/note in place — used by
+// the Income/Expense list, Savings/Investment modal, and Lent/Borrowed
+// modal's inline edit, but not restricted to those types on the server.
 router.put("/transactions/:id", async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -140,6 +141,12 @@ router.put("/transactions/:id", async (req, res, next) => {
         return res.status(400).json({ error: "amount must be a positive number" });
       }
       updates.amount = body.amount;
+    }
+    if (body.category !== undefined) {
+      if (typeof body.category !== "string" || !body.category.trim()) {
+        return res.status(400).json({ error: "category must be a non-empty string" });
+      }
+      updates.category = body.category.trim();
     }
     if (body.person !== undefined) {
       if (typeof body.person !== "string" || !body.person.trim()) {
