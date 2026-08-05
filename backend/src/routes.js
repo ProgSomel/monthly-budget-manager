@@ -21,8 +21,8 @@ const TYPES = new Set(["income", "expense", "savings", "investment", "lent", "bo
 // Types identified by who the money is with (a free-text name) instead of a category.
 const PERSON_TYPES = new Set(["lent", "borrowed"]);
 // All of these support the "see everything, ever" all-time view (the banner
-// tiles that trigger it).
-const ALL_TIME_TYPES = new Set(["savings", "investment", "lent", "borrowed"]);
+// tiles / stat tiles that trigger it).
+const ALL_TIME_TYPES = new Set(["income", "expense", "savings", "investment", "lent", "borrowed"]);
 // Only these support the "edit total" delta-adjustment flow.
 const ADJUSTABLE_TYPES = new Set(["savings", "investment"]);
 
@@ -84,7 +84,7 @@ router.get("/transactions/by-type/:type", async (req, res, next) => {
   try {
     const { type } = req.params;
     if (!ALL_TIME_TYPES.has(type)) {
-      return res.status(400).json({ error: "type must be savings, investment, lent, or borrowed" });
+      return res.status(400).json({ error: "type must be income, expense, savings, investment, lent, or borrowed" });
     }
     res.json(await listTransactionsByType(req.userId, type));
   } catch (e) {

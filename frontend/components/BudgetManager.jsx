@@ -30,6 +30,12 @@ const TYPE_META = {
 // add/edit/delete flow, so they stay out of MAIN_ADD_TYPES.
 const MAIN_ADD_TYPES = ["income", "expense"];
 
+// Savings/Investment are the only types with a running "set aside" total
+// that's tracked outside the current month (via otherAside) and can be
+// manually corrected (the "edit total" shortcut). Income/Expense reuse the
+// same BucketModal for their all-time category sublist, but without either.
+const ASIDE_TYPES = new Set(["savings", "investment"]);
+
 // Lent/Borrowed live outside TYPE_META on purpose — their fields are
 // amount/person/date, not amount/category — but still need label/color
 // metadata for the main transactions list and their own modal.
@@ -67,8 +73,9 @@ export default function BudgetManager() {
   const [currency, setCurrency] = useState("BDT");
   const [otherAside, setOtherAside] = useState({ savings: 0, investment: 0 });
 
-  // All-time Savings/Investments view, opened by clicking the top banner tiles.
-  const [bucket, setBucket] = useState(null); // "savings" | "investment" | null
+  // All-time category-sublist view (Savings/Investment banner tiles, or
+  // Income/Expense stat tiles) — BucketModal is shared across all four types.
+  const [bucket, setBucket] = useState(null); // "savings" | "investment" | "income" | "expense" | null
   const [bucketTxns, setBucketTxns] = useState([]);
   const [bucketLoading, setBucketLoading] = useState(false);
 
@@ -168,8 +175,8 @@ export default function BudgetManager() {
 
   const addTxn = async () => {
     const value = parseFloat(amount);
-    if (!value || value <= 0) return;
-    const payload = { month: monthParam(current), type, amount: value, category, note: note.trim(), date };
+    if (!value || value <= 0 || !category.trim()) return;
+    const payload = { month: monthParam(current), type, amount: value, category: category.trim(), note: note.trim(), date };
     try {
       // Id is assigned by MongoDB, so wait for the saved doc before inserting it.
       const saved = await api.createTransaction(payload);
@@ -204,12 +211,12 @@ export default function BudgetManager() {
   const cancelEditTxn = () => setEditingTxnId(null);
 
   const saveEditTxn = async (id) => {
-    if (!editTxnAmount || parseFloat(editTxnAmount) <= 0 || !editTxnDate) return;
+    if (!editTxnAmount || parseFloat(editTxnAmount) <= 0 || !editTxnCategory.trim() || !editTxnDate) return;
     setSavingTxnEdit(true);
     setTxnEditError("");
     try {
       const updated = await api.updateTransaction(id, {
-        amount: parseFloat(editTxnAmount), category: editTxnCategory, note: editTxnNote.trim(), date: editTxnDate,
+        amount: parseFloat(editTxnAmount), category: editTxnCategory.trim(), note: editTxnNote.trim(), date: editTxnDate,
       });
       setTxns((list) => {
         // A date edit can push the entry into a different month than the one
@@ -242,8 +249,10 @@ export default function BudgetManager() {
   const closeBucket = () => setBucket(null);
 
   // Deleting from the all-time view can remove an entry from a past month
-  // (covered by otherAside) or the current one (covered by local txns) —
-  // update whichever total actually owns it, plus the modal's own list.
+  // (covered by otherAside, for Savings/Investment only) or the current one
+  // (covered by local txns) — update whichever total actually owns it, plus
+  // the modal's own list. Income/Expense have no otherAside equivalent —
+  // their modal total is derived straight from the loaded txns.
   const deleteBucketTxn = async (t) => {
     const prevBucketTxns = bucketTxns;
     const prevTxns = txns;
@@ -252,7 +261,7 @@ export default function BudgetManager() {
     setBucketTxns((list) => list.filter((x) => x.id !== t.id));
     if (t.month === monthParam(current)) {
       setTxns((list) => list.filter((x) => x.id !== t.id));
-    } else {
+    } else if (ASIDE_TYPES.has(t.type)) {
       setOtherAside((prev) => ({ ...prev, [t.type]: prev[t.type] - signedAmount }));
     }
     try {
@@ -280,25 +289,25 @@ export default function BudgetManager() {
     }
   };
 
-  // Add a Savings/Investment entry straight from the all-time modal — the
-  // same in-place add flow Lent/Borrowed already has, just amount/category
-  // instead of amount/person.
+  // Add a Savings/Investment/Income/Expense entry straight from the
+  // all-time modal — the same in-place add flow Lent/Borrowed already has,
+  // just amount/category instead of amount/person.
   const addBucketEntry = async (type, { amount, category, note, date }) => {
     const month = date.slice(0, 7);
     const saved = await api.createTransaction({ month, type, amount, category, note: note || "", date });
     setBucketTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
     if (month === monthParam(current)) {
       setTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
-    } else {
+    } else if (ASIDE_TYPES.has(type)) {
       const signedAmount = saved.direction === "out" ? -saved.amount : saved.amount;
       setOtherAside((prev) => ({ ...prev, [type]: prev[type] + signedAmount }));
     }
   };
 
-  // Edit a Savings/Investment entry in place. Unlike Lent/Borrowed (which
-  // has no otherAside split), a bucket's total can live in either the local
-  // txns list (current month) or otherAside (every other month) — reconcile
-  // whichever side owned the entry before and after the edit.
+  // Edit an entry in place. For Savings/Investment (which split their total
+  // between otherAside and the local txns list), reconcile whichever side
+  // owned the entry before and after the edit. Income/Expense have no
+  // otherAside split, so only the local txns list needs reconciling.
   const editBucketEntry = async (type, id, fields) => {
     const prevEntry = bucketTxns.find((t) => t.id === id);
     const updated = await api.updateTransaction(id, fields);
@@ -311,16 +320,17 @@ export default function BudgetManager() {
     const nowInCurrent = updated.month === curMonth;
     const prevSigned = prevEntry ? (prevEntry.direction === "out" ? -prevEntry.amount : prevEntry.amount) : 0;
     const newSigned = updated.direction === "out" ? -updated.amount : updated.amount;
+    const tracksAside = ASIDE_TYPES.has(type);
 
     if (prevInCurrent && nowInCurrent) {
       setTxns((list) => list.map((t) => (t.id === id ? updated : t)));
     } else if (prevInCurrent && !nowInCurrent) {
       setTxns((list) => list.filter((t) => t.id !== id));
-      setOtherAside((prev) => ({ ...prev, [type]: prev[type] + newSigned }));
+      if (tracksAside) setOtherAside((prev) => ({ ...prev, [type]: prev[type] + newSigned }));
     } else if (!prevInCurrent && nowInCurrent) {
-      setOtherAside((prev) => ({ ...prev, [type]: prev[type] - prevSigned }));
+      if (tracksAside) setOtherAside((prev) => ({ ...prev, [type]: prev[type] - prevSigned }));
       setTxns((list) => [updated, ...list].sort((a, b) => b.date.localeCompare(a.date)));
-    } else {
+    } else if (tracksAside) {
       setOtherAside((prev) => ({ ...prev, [type]: prev[type] - prevSigned + newSigned }));
     }
   };
@@ -397,6 +407,22 @@ export default function BudgetManager() {
 
   const lentTotal = useMemo(() => lentTxns.reduce((s, t) => s + t.amount, 0), [lentTxns]);
   const borrowedTotal = useMemo(() => borrowedTxns.reduce((s, t) => s + t.amount, 0), [borrowedTxns]);
+
+  // Feeds the main Add form's category <datalist> (and the inline edit
+  // field, which may be editing a row of either type) — preset list per
+  // type plus anything already used this month, while staying free-text
+  // like Savings/Investment's category field and Lent/Borrowed's person
+  // field. Keyed by type since the Add form and an edited row can differ.
+  const mainKnownCategories = useMemo(() => {
+    const byType = { income: [...CATEGORIES.income], expense: [...CATEGORIES.expense] };
+    for (const t of txns) {
+      if (byType[t.type] && t.category && !byType[t.type].includes(t.category)) byType[t.type].push(t.category);
+    }
+    byType.income.sort((a, b) => a.localeCompare(b));
+    byType.expense.sort((a, b) => a.localeCompare(b));
+    return byType;
+  }, [txns]);
+  const categoryListId = (t) => `main-category-list-${t}`;
 
   const sym = CURRENCIES[currency];
   const fmt = (n) =>
@@ -545,8 +571,8 @@ export default function BudgetManager() {
 
           {/* Stat tiles */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
-            <Stat icon={<ArrowUpRight size={16} />} label="Income" value={fmt(income)} tone="emerald" display={display} />
-            <Stat icon={<ArrowDownRight size={16} />} label="Spent" value={fmt(expense)} tone="rose" display={display} />
+            <Stat icon={<ArrowUpRight size={16} />} label="Income" value={fmt(income)} tone="emerald" display={display} onClick={() => openBucket("income")} />
+            <Stat icon={<ArrowDownRight size={16} />} label="Spent" value={fmt(expense)} tone="rose" display={display} onClick={() => openBucket("expense")} />
             <Stat icon={<PiggyBank size={16} />} label="Saved" value={fmt(savings)} tone="sky" display={display} />
             <Stat icon={<TrendingUp size={16} />} label="Invested" value={fmt(investment)} tone="violet" display={display} />
           </div>
@@ -574,6 +600,13 @@ export default function BudgetManager() {
                 })}
               </div>
 
+              <datalist id={categoryListId("income")}>
+                {mainKnownCategories.income.map((c) => <option key={c} value={c} />)}
+              </datalist>
+              <datalist id={categoryListId("expense")}>
+                {mainKnownCategories.expense.map((c) => <option key={c} value={c} />)}
+              </datalist>
+
               <div className="grid grid-cols-2 gap-3 mb-3">
                 <div className="relative">
                   <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" style={display}>{sym}</span>
@@ -582,10 +615,10 @@ export default function BudgetManager() {
                     onKeyDown={(e) => e.key === "Enter" && addTxn()}
                     className="w-full pl-7 pr-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
                 </div>
-                <select value={category} onChange={(e) => setCategory(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-600">
-                  {CATEGORIES[type].map((c) => <option key={c} value={c}>{c}</option>)}
-                </select>
+                <input type="text" placeholder="Category" value={category} list={categoryListId(type)}
+                  onChange={(e) => setCategory(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && addTxn()}
+                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600" />
               </div>
 
               <div className="grid grid-cols-2 gap-3 mb-4">
@@ -600,7 +633,7 @@ export default function BudgetManager() {
                 </div>
               </div>
 
-              <button onClick={addTxn} disabled={!amount || parseFloat(amount) <= 0}
+              <button onClick={addTxn} disabled={!amount || parseFloat(amount) <= 0 || !category.trim()}
                 className="w-full py-2.5 rounded-lg bg-teal-800 text-white font-semibold text-sm flex items-center justify-center gap-1.5 hover:bg-teal-900 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1">
                 <Plus size={16} /> Add {TYPE_META[type].label.replace(/s$/, "").toLowerCase()}
               </button>
@@ -638,10 +671,9 @@ export default function BudgetManager() {
                               <input type="number" inputMode="decimal" value={editTxnAmount}
                                 onChange={(e) => setEditTxnAmount(e.target.value)}
                                 className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-                              <select value={editTxnCategory} onChange={(e) => setEditTxnCategory(e.target.value)}
-                                className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-600">
-                                {CATEGORIES[t.type].map((c) => <option key={c} value={c}>{c}</option>)}
-                              </select>
+                              <input type="text" placeholder="Category" value={editTxnCategory} list={categoryListId(t.type)}
+                                onChange={(e) => setEditTxnCategory(e.target.value)}
+                                className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
                             </div>
                             <input type="text" placeholder="Note (optional)" value={editTxnNote}
                               onChange={(e) => setEditTxnNote(e.target.value)}
@@ -745,14 +777,14 @@ export default function BudgetManager() {
       {bucket && (
         <BucketModal
           type={bucket}
-          total={bucket === "savings" ? totalSavings : totalInvestment}
+          total={ASIDE_TYPES.has(bucket) ? (bucket === "savings" ? totalSavings : totalInvestment) : undefined}
           txns={bucketTxns}
           loading={bucketLoading}
           onClose={closeBucket}
           onAdd={addBucketEntry}
           onEdit={editBucketEntry}
           onDelete={deleteBucketTxn}
-          onEditTotal={editBucketTotal}
+          onEditTotal={ASIDE_TYPES.has(bucket) ? editBucketTotal : undefined}
           fmt={fmt}
           display={display}
         />
@@ -784,21 +816,25 @@ function Legend({ color, label, v }) {
   );
 }
 
-function Stat({ icon, label, value, tone, display }) {
+function Stat({ icon, label, value, tone, display, onClick }) {
   const tones = {
     emerald: "bg-emerald-50 text-emerald-700",
     rose: "bg-rose-50 text-rose-700",
     sky: "bg-sky-50 text-sky-700",
     violet: "bg-violet-50 text-violet-700",
   };
+  const Tag = onClick ? "button" : "div";
   return (
-    <div className="flex items-center gap-3 p-3 rounded-xl bg-stone-50">
+    <Tag onClick={onClick}
+      className={`flex items-center gap-3 p-3 rounded-xl bg-stone-50 text-left w-full ${
+        onClick ? "hover:bg-stone-100 focus:outline-none focus:ring-2 focus:ring-teal-600 transition-colors" : ""
+      }`}>
       <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${tones[tone]}`}>{icon}</div>
       <div className="min-w-0">
         <div className="text-xs text-slate-500">{label}</div>
         <div className="text-base font-bold text-slate-800 truncate" style={display}>{value}</div>
       </div>
-    </div>
+    </Tag>
   );
 }
 
@@ -816,10 +852,12 @@ function AsideRow({ label, value, pct, color, display }) {
   );
 }
 
-// All-time list for one bucket (savings or investment), opened by clicking
-// its tile in the top banner. Entries are added, edited, and deleted here —
-// the same in-place flow Lent/Borrowed uses — plus a separate "edit total"
-// shortcut for quickly correcting the running total via an Adjustment entry.
+// All-time category sublist for one type (savings, investment, income, or
+// expense), opened by clicking its tile. Entries are added, edited, and
+// deleted here — the same in-place flow Lent/Borrowed uses. Savings/
+// Investment additionally get an "edit total" shortcut for quickly
+// correcting the running total via an Adjustment entry; Income/Expense
+// don't (total/onEditTotal are simply omitted for those).
 function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDelete, onEditTotal, fmt, display }) {
   const meta = TYPE_META[type];
   const currencyPrefix = fmt(0).replace(/[\d.,]/g, "");
@@ -874,6 +912,13 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
   }, [txns]);
 
   const fmtSigned = (v) => (v < 0 ? "−" : "") + fmt(Math.abs(v));
+
+  // Income/Expense (and any other type opened without a precomputed total)
+  // derive their all-time header total straight from the loaded txns —
+  // there's no otherAside equivalent tracking them outside the current month.
+  const displayTotal = total !== undefined
+    ? total
+    : txns.reduce((s, t) => s + (t.direction === "out" ? -t.amount : t.amount), 0);
 
   const startEditTotal = () => {
     setEditValue(String(Math.round(total * 100) / 100));
@@ -982,11 +1027,13 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(total)}</div>
-                <button onClick={startEditTotal} aria-label="Edit total" title="Edit total"
-                  className="w-6 h-6 rounded-md flex items-center justify-center text-slate-300 hover:bg-stone-100 hover:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600">
-                  <Pencil size={12} />
-                </button>
+                <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(displayTotal)}</div>
+                {onEditTotal && (
+                  <button onClick={startEditTotal} aria-label="Edit total" title="Edit total"
+                    className="w-6 h-6 rounded-md flex items-center justify-center text-slate-300 hover:bg-stone-100 hover:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600">
+                    <Pencil size={12} />
+                  </button>
+                )}
               </div>
             )}
           </div>
