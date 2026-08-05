@@ -1,0 +1,31 @@
+import mongoose from "mongoose";
+
+const TYPES = ["income", "expense", "savings", "investment"];
+
+const transactionSchema = new mongoose.Schema(
+  {
+    // Which budget month this entry belongs to, e.g. "2026-08" — the month
+    // the user had selected when adding it, not necessarily parsed from `date`.
+    month: { type: String, required: true, match: /^\d{4}-\d{2}$/, index: true },
+    type: { type: String, required: true, enum: TYPES },
+    amount: { type: Number, required: true, min: 0.01 },
+    category: { type: String, required: true, trim: true },
+    note: { type: String, default: "", trim: true },
+    date: { type: String, required: true }, // ISO date string, e.g. "2026-08-05"
+  },
+  {
+    timestamps: true,
+    toJSON: {
+      transform(doc, ret) {
+        ret.id = ret._id.toString();
+        delete ret._id;
+        delete ret.__v;
+      },
+    },
+  }
+);
+
+// Fast lookups/sorting for a month's transaction list (newest date first).
+transactionSchema.index({ month: 1, date: -1 });
+
+export const Transaction = mongoose.models.Transaction || mongoose.model("Transaction", transactionSchema);

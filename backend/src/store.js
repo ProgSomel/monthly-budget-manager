@@ -1,0 +1,45 @@
+import { Transaction } from "./models/Transaction.js";
+import { Setting } from "./models/Setting.js";
+
+const DEFAULT_CURRENCY = "BDT";
+
+export async function getCurrency() {
+  const doc = await Setting.findOne({ key: "currency" }).lean();
+  return doc?.value || DEFAULT_CURRENCY;
+}
+
+export async function setCurrency(value) {
+  await Setting.findOneAndUpdate(
+    { key: "currency" },
+    { key: "currency", value },
+    { upsert: true, returnDocument: "after" }
+  );
+  return value;
+}
+
+export async function listTransactions(month) {
+  const docs = await Transaction.find({ month }).sort({ date: -1, createdAt: -1 });
+  return docs.map((d) => d.toJSON());
+}
+
+export async function createTransaction({ month, type, amount, category, note, date }) {
+  const doc = await Transaction.create({ month, type, amount, category, note, date });
+  return doc.toJSON();
+}
+
+export async function deleteTransaction(id) {
+  const doc = await Transaction.findByIdAndDelete(id);
+  return Boolean(doc);
+}
+
+// Sums savings + investment across every month EXCEPT `excludeMonth`, via an
+// aggregation pipeline instead of pulling every document into memory.
+export async function getAsideTotals(excludeMonth) {
+  const rows = await Transaction.aggregate([
+    { $match: { month: { $ne: excludeMonth }, type: { $in: ["savings", "investment"] } } },
+    { $group: { _id: "$type", total: { $sum: "$amount" } } },
+  ]);
+  const totals = { savings: 0, investment: 0 };
+  for (const row of rows) totals[row._id] = row.total;
+  return totals;
+}

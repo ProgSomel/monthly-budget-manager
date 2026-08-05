@@ -1,0 +1,32 @@
+import "dotenv/config";
+import express from "express";
+import cors from "cors";
+import { connectDB } from "./src/db.js";
+import { router } from "./src/routes.js";
+
+const app = express();
+
+const allowedOrigin = process.env.FRONTEND_ORIGIN || "http://localhost:3000";
+app.use(cors({ origin: allowedOrigin }));
+app.use(express.json());
+
+app.use("/api", router);
+
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ error: "Internal server error" });
+});
+
+const PORT = process.env.PORT || 4000;
+
+try {
+  await connectDB();
+  app.listen(PORT, () => {
+    console.log(`Budget backend listening on http://localhost:${PORT}`);
+  });
+} catch (err) {
+  console.error("Failed to connect to MongoDB:", err.message);
+  console.error("Set MONGODB_URI in backend/.env (see backend/.env.example) and make sure MongoDB is reachable.");
+  process.exit(1);
+}

@@ -1,0 +1,448 @@
+"use client";
+
+import { useState, useEffect, useMemo } from "react";
+import {
+  Plus, Trash2, ChevronLeft, ChevronRight, Wallet,
+  ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, Calendar,
+} from "lucide-react";
+import { api } from "@/lib/api";
+
+const CATEGORIES = {
+  expense: ["Food", "Rent", "Transport", "Utilities", "Shopping", "Health", "Entertainment", "Other"],
+  income: ["Salary", "Freelance", "Gift", "Other"],
+  savings: ["Emergency Fund", "General", "Goal Fund", "Other"],
+  investment: ["Stocks", "Mutual Funds", "Crypto", "Retirement", "Real Estate", "Other"],
+};
+
+const CURRENCIES = { BDT: "৳", USD: "$", EUR: "€", GBP: "£", INR: "₹" };
+
+const TYPE_META = {
+  income:     { color: "emerald", label: "Income",     hex: "#059669" },
+  expense:    { color: "rose",    label: "Expenses",   hex: "#e11d48" },
+  savings:    { color: "sky",     label: "Savings",    hex: "#0284c7" },
+  investment: { color: "violet",  label: "Investments",hex: "#7c3aed" },
+};
+
+const catColor = (c) => ({
+  Food: "#0f766e", Rent: "#b45309", Transport: "#4338ca", Utilities: "#0891b2",
+  Shopping: "#be185d", Health: "#15803d", Entertainment: "#7c3aed",
+  Salary: "#059669", Freelance: "#0d9488", Gift: "#d97706",
+  "Emergency Fund": "#0284c7", General: "#0891b2", "Goal Fund": "#2563eb",
+  Stocks: "#7c3aed", "Mutual Funds": "#6366f1", Crypto: "#c026d3",
+  Retirement: "#9333ea", "Real Estate": "#d97706",
+  Other: "#64748b",
+}[c] || "#64748b");
+
+// Key used to talk to the backend, e.g. "2026-08" (no "budget:" prefix —
+// that was an artifact of the old flat key/value storage).
+const monthParam = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+const monthLabel = (d) => d.toLocaleString("default", { month: "long", year: "numeric" });
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+export default function BudgetManager() {
+  const [current, setCurrent] = useState(() => {
+    const n = new Date();
+    return new Date(n.getFullYear(), n.getMonth(), 1);
+  });
+  const [txns, setTxns] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [currency, setCurrency] = useState("BDT");
+  const [otherAside, setOtherAside] = useState({ savings: 0, investment: 0 });
+
+  const [type, setType] = useState("expense");
+  const [amount, setAmount] = useState("");
+  const [category, setCategory] = useState("Food");
+  const [note, setNote] = useState("");
+  const [date, setDate] = useState(() => isoDate(new Date()));
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const { currency: saved } = await api.getCurrency();
+        if (saved) setCurrency(saved);
+      } catch { /* no saved currency yet */ }
+    })();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    (async () => {
+      try {
+        const data = await api.getTransactions(monthParam(current));
+        if (active) setTxns(data);
+      } catch {
+        if (active) setTxns([]);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [current]);
+
+  // Sum savings + investment across every stored month EXCEPT the current one.
+  // The current month is added live from local state, so totals stay accurate instantly.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const totals = await api.getAsideTotals(monthParam(current));
+        if (active) setOtherAside(totals);
+      } catch {
+        if (active) setOtherAside({ savings: 0, investment: 0 });
+      }
+    })();
+    return () => { active = false; };
+  }, [current]);
+
+  const changeCurrency = async (c) => {
+    setCurrency(c);
+    try { await api.setCurrency(c); }
+    catch (e) { console.error(e); }
+  };
+
+  const shiftMonth = (n) =>
+    setCurrent((d) => new Date(d.getFullYear(), d.getMonth() + n, 1));
+
+  const switchType = (t) => {
+    setType(t);
+    setCategory(CATEGORIES[t][0]);
+  };
+
+  const addTxn = async () => {
+    const value = parseFloat(amount);
+    if (!value || value <= 0) return;
+    const payload = { month: monthParam(current), type, amount: value, category, note: note.trim(), date };
+    try {
+      // Id is assigned by MongoDB, so wait for the saved doc before inserting it.
+      const saved = await api.createTransaction(payload);
+      setTxns((prev) => [saved, ...prev].sort((a, b) => b.date.localeCompare(a.date)));
+      setAmount("");
+      setNote("");
+    } catch (e) {
+      console.error("Could not add transaction:", e);
+    }
+  };
+
+  const removeTxn = async (id) => {
+    const prev = txns;
+    setTxns(prev.filter((t) => t.id !== id)); // optimistic
+    try {
+      await api.deleteTransaction(id);
+    } catch (e) {
+      console.error("Could not delete transaction:", e);
+      setTxns(prev); // roll back on failure
+    }
+  };
+
+  const totals = useMemo(() => {
+    const t = { income: 0, expense: 0, savings: 0, investment: 0 };
+    const expenseMap = {};
+    for (const x of txns) {
+      t[x.type] += x.amount;
+      if (x.type === "expense") expenseMap[x.category] = (expenseMap[x.category] || 0) + x.amount;
+    }
+    const byCategory = Object.entries(expenseMap)
+      .map(([name, total]) => ({ name, total }))
+      .sort((a, b) => b.total - a.total);
+    const allocated = t.expense + t.savings + t.investment;
+    return { ...t, allocated, balance: t.income - allocated, byCategory };
+  }, [txns]);
+
+  const { income, expense, savings, investment, allocated, balance, byCategory } = totals;
+
+  const totalSavings = otherAside.savings + savings;
+  const totalInvestment = otherAside.investment + investment;
+  const portfolio = totalSavings + totalInvestment;
+
+  const sym = CURRENCIES[currency];
+  const fmt = (n) =>
+    `${sym}${n.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+
+  const base = Math.max(income, allocated, 1);
+  const pct = (v) => (v / base) * 100;
+  const remaining = Math.max(0, income - allocated);
+  const overspent = balance < 0;
+
+  const font = { fontFamily: "var(--font-inter), system-ui, sans-serif" };
+  const display = { fontFamily: "var(--font-space-grotesk), system-ui, sans-serif", fontVariantNumeric: "tabular-nums" };
+
+  return (
+    <div className="min-h-screen bg-stone-100 py-6 px-4 sm:px-6" style={font}>
+      <div className="max-w-5xl mx-auto">
+
+        {/* All-time set-aside banner */}
+        <div className="bg-teal-900 rounded-2xl p-5 sm:p-6 mb-5 shadow-sm">
+          <div className="text-xs font-medium text-teal-300 uppercase tracking-wide mb-1">
+            Total set aside · all time
+          </div>
+          <div className="text-3xl sm:text-4xl font-bold text-white mb-4" style={display}>{fmt(portfolio)}</div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-sky-500/20 flex items-center justify-center flex-shrink-0">
+                <PiggyBank size={16} className="text-sky-300" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs text-teal-300">Savings</div>
+                <div className="text-base font-bold text-white truncate" style={display}>{fmt(totalSavings)}</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-violet-500/20 flex items-center justify-center flex-shrink-0">
+                <TrendingUp size={16} className="text-violet-300" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs text-teal-300">Investments</div>
+                <div className="text-base font-bold text-white truncate" style={display}>{fmt(totalInvestment)}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Header */}
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-teal-800 flex items-center justify-center">
+              <Wallet size={18} className="text-teal-50" />
+            </div>
+            <h1 className="text-xl font-bold text-slate-800 tracking-tight" style={display}>Ledger</h1>
+          </div>
+          <select
+            value={currency}
+            onChange={(e) => changeCurrency(e.target.value)}
+            className="text-sm font-medium text-slate-700 bg-white border border-stone-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-600"
+            aria-label="Currency"
+          >
+            {Object.keys(CURRENCIES).map((c) => (
+              <option key={c} value={c}>{CURRENCIES[c]} {c}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* Month navigator */}
+        <div className="flex items-center justify-center gap-4 mb-5">
+          <button onClick={() => shiftMonth(-1)} aria-label="Previous month"
+            className="w-9 h-9 rounded-full bg-white border border-stone-300 flex items-center justify-center text-slate-600 hover:bg-stone-50 focus:outline-none focus:ring-2 focus:ring-teal-600">
+            <ChevronLeft size={18} />
+          </button>
+          <div className="text-lg font-semibold text-slate-800 min-w-[180px] text-center" style={display}>
+            {monthLabel(current)}
+          </div>
+          <button onClick={() => shiftMonth(1)} aria-label="Next month"
+            className="w-9 h-9 rounded-full bg-white border border-stone-300 flex items-center justify-center text-slate-600 hover:bg-stone-50 focus:outline-none focus:ring-2 focus:ring-teal-600">
+            <ChevronRight size={18} />
+          </button>
+        </div>
+
+        {/* Balance hero with allocation bar */}
+        <div className="bg-white rounded-2xl border border-stone-200 p-6 mb-4 shadow-sm">
+          <div className="text-sm font-medium text-slate-500 mb-1">
+            {overspent ? "Over budget by" : "Unallocated balance"}
+          </div>
+          <div className={`text-4xl sm:text-5xl font-bold mb-4 ${overspent ? "text-rose-600" : "text-slate-800"}`} style={display}>
+            {overspent ? "−" : ""}{fmt(Math.abs(balance))}
+          </div>
+
+          {/* Stacked allocation of income */}
+          <div className="h-2.5 rounded-full bg-stone-100 overflow-hidden flex mb-2">
+            <div className="h-full bg-rose-500" style={{ width: `${pct(expense)}%` }} />
+            <div className="h-full bg-sky-500" style={{ width: `${pct(savings)}%` }} />
+            <div className="h-full bg-violet-500" style={{ width: `${pct(investment)}%` }} />
+          </div>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+            <Legend color="#f43f5e" label="Spent" v={fmt(expense)} />
+            <Legend color="#0ea5e9" label="Saved" v={fmt(savings)} />
+            <Legend color="#8b5cf6" label="Invested" v={fmt(investment)} />
+            {!overspent && income > 0 && <Legend color="#e7e5e4" label="Unallocated" v={fmt(remaining)} />}
+          </div>
+
+          {/* Stat tiles */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
+            <Stat icon={<ArrowUpRight size={16} />} label="Income" value={fmt(income)} tone="emerald" display={display} />
+            <Stat icon={<ArrowDownRight size={16} />} label="Spent" value={fmt(expense)} tone="rose" display={display} />
+            <Stat icon={<PiggyBank size={16} />} label="Saved" value={fmt(savings)} tone="sky" display={display} />
+            <Stat icon={<TrendingUp size={16} />} label="Invested" value={fmt(investment)} tone="violet" display={display} />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+          {/* Left: add + list */}
+          <div className="lg:col-span-3 space-y-4">
+            {/* Add form */}
+            <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+                {Object.keys(TYPE_META).map((t) => {
+                  const active = type === t;
+                  const c = TYPE_META[t].color;
+                  return (
+                    <button key={t} onClick={() => switchType(t)}
+                      className={`py-2 rounded-lg text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1 ${
+                        active
+                          ? `text-white bg-${c}-600 focus:ring-${c}-600`
+                          : "bg-stone-100 text-slate-500 hover:bg-stone-200 focus:ring-stone-400"
+                      }`}>
+                      {TYPE_META[t].label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 mb-3">
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" style={display}>{sym}</span>
+                  <input type="number" inputMode="decimal" placeholder="0" value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && addTxn()}
+                    className="w-full pl-7 pr-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
+                </div>
+                <select value={category} onChange={(e) => setCategory(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-teal-600">
+                  {CATEGORIES[type].map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 mb-4">
+                <input type="text" placeholder="Note (optional)" value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && addTxn()}
+                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                <div className="relative">
+                  <Calendar size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                  <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+                    className="w-full pl-9 pr-2 py-2.5 rounded-lg border border-stone-300 text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                </div>
+              </div>
+
+              <button onClick={addTxn} disabled={!amount || parseFloat(amount) <= 0}
+                className="w-full py-2.5 rounded-lg bg-teal-800 text-white font-semibold text-sm flex items-center justify-center gap-1.5 hover:bg-teal-900 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1">
+                <Plus size={16} /> Add {TYPE_META[type].label.replace(/s$/, "").toLowerCase()}
+              </button>
+            </div>
+
+            {/* Transactions */}
+            <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
+              <div className="px-5 py-3 border-b border-stone-100 text-sm font-semibold text-slate-600">
+                Transactions {txns.length > 0 && <span className="text-slate-400 font-normal">· {txns.length}</span>}
+              </div>
+              {loading ? (
+                <div className="p-8 text-center text-sm text-slate-400">Loading…</div>
+              ) : txns.length === 0 ? (
+                <div className="p-10 text-center">
+                  <div className="text-sm text-slate-500 font-medium">Nothing logged for {monthLabel(current)}.</div>
+                  <div className="text-xs text-slate-400 mt-1">Add your first entry above to start tracking.</div>
+                </div>
+              ) : (
+                <ul className="divide-y divide-stone-100">
+                  {txns.map((t) => {
+                    const meta = TYPE_META[t.type];
+                    return (
+                      <li key={t.id} className="flex items-center gap-3 px-5 py-3 group">
+                        <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: catColor(t.category) }} />
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm font-medium text-slate-800 truncate">
+                            {t.category}{t.note && <span className="text-slate-400 font-normal"> · {t.note}</span>}
+                          </div>
+                          <div className="text-xs text-slate-400">
+                            {meta.label.replace(/s$/, "")} · {new Date(t.date).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                          </div>
+                        </div>
+                        <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
+                          {t.type === "income" ? "+" : "−"}{fmt(t.amount)}
+                        </div>
+                        <button onClick={() => removeTxn(t.id)} aria-label="Delete transaction"
+                          className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">
+                          <Trash2 size={16} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {/* Right: breakdowns */}
+          <div className="lg:col-span-2 space-y-4">
+            <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
+              <div className="text-sm font-semibold text-slate-600 mb-4">Spending by category</div>
+              {byCategory.length === 0 ? (
+                <div className="text-xs text-slate-400 py-6 text-center">No expenses yet this month.</div>
+              ) : (
+                <div className="space-y-3">
+                  {byCategory.map(({ name, total }) => (
+                    <div key={name}>
+                      <div className="flex justify-between text-xs mb-1">
+                        <span className="font-medium text-slate-600">{name}</span>
+                        <span className="text-slate-500" style={display}>{fmt(total)}</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-stone-100 overflow-hidden">
+                        <div className="h-full rounded-full"
+                          style={{ width: `${expense > 0 ? (total / expense) * 100 : 0}%`, background: catColor(name) }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
+              <div className="text-sm font-semibold text-slate-600 mb-4">Set aside</div>
+              <AsideRow label="Savings" value={fmt(savings)} pct={income > 0 ? (savings / income) * 100 : 0} color="#0ea5e9" display={display} />
+              <AsideRow label="Investments" value={fmt(investment)} pct={income > 0 ? (investment / income) * 100 : 0} color="#8b5cf6" display={display} />
+              {income > 0 && (
+                <div className="text-xs text-slate-400 mt-3">
+                  You put aside {Math.round(((savings + investment) / income) * 100)}% of this month's income.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <p className="text-center text-xs text-slate-400 mt-6">
+          Your data is saved automatically and stays private to you.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function Legend({ color, label, v }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="w-2 h-2 rounded-full" style={{ background: color }} />
+      {label} <span className="text-slate-400">{v}</span>
+    </span>
+  );
+}
+
+function Stat({ icon, label, value, tone, display }) {
+  const tones = {
+    emerald: "bg-emerald-50 text-emerald-700",
+    rose: "bg-rose-50 text-rose-700",
+    sky: "bg-sky-50 text-sky-700",
+    violet: "bg-violet-50 text-violet-700",
+  };
+  return (
+    <div className="flex items-center gap-3 p-3 rounded-xl bg-stone-50">
+      <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${tones[tone]}`}>{icon}</div>
+      <div className="min-w-0">
+        <div className="text-xs text-slate-500">{label}</div>
+        <div className="text-base font-bold text-slate-800 truncate" style={display}>{value}</div>
+      </div>
+    </div>
+  );
+}
+
+function AsideRow({ label, value, pct, color, display }) {
+  return (
+    <div className="mb-3 last:mb-0">
+      <div className="flex justify-between text-xs mb-1">
+        <span className="font-medium text-slate-600">{label}</span>
+        <span className="text-slate-500" style={display}>{value}</span>
+      </div>
+      <div className="h-1.5 rounded-full bg-stone-100 overflow-hidden">
+        <div className="h-full rounded-full" style={{ width: `${Math.min(100, pct)}%`, background: color }} />
+      </div>
+    </div>
+  );
+}
