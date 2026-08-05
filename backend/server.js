@@ -3,6 +3,12 @@ import express from "express";
 import cors from "cors";
 import { connectDB } from "./src/db.js";
 import { router } from "./src/routes.js";
+import { authRouter } from "./src/routes/auth.js";
+
+if (!process.env.JWT_SECRET) {
+  console.error("JWT_SECRET is not set. Set it in backend/.env (see backend/.env.example).");
+  process.exit(1);
+}
 
 const app = express();
 
@@ -10,6 +16,7 @@ const allowedOrigin = process.env.FRONTEND_ORIGIN || "http://localhost:3000";
 app.use(cors({ origin: allowedOrigin }));
 app.use(express.json());
 
+app.use("/api/auth", authRouter);
 app.use("/api", router);
 
 // eslint-disable-next-line no-unused-vars

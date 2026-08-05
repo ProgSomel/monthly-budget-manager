@@ -2,10 +2,11 @@
 
 import { useState, useEffect, useMemo } from "react";
 import {
-  Plus, Trash2, ChevronLeft, ChevronRight, Wallet,
+  Plus, Trash2, ChevronLeft, ChevronRight, Wallet, LogOut,
   ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, Calendar,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/AuthContext";
 
 const CATEGORIES = {
   expense: ["Food", "Rent", "Transport", "Utilities", "Shopping", "Health", "Entertainment", "Other"],
@@ -40,6 +41,7 @@ const monthLabel = (d) => d.toLocaleString("default", { month: "long", year: "nu
 const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 export default function BudgetManager() {
+  const { user, logout } = useAuth();
   const [current, setCurrent] = useState(() => {
     const n = new Date();
     return new Date(n.getFullYear(), n.getMonth(), 1);
@@ -207,16 +209,29 @@ export default function BudgetManager() {
             </div>
             <h1 className="text-xl font-bold text-slate-800 tracking-tight" style={display}>Ledger</h1>
           </div>
-          <select
-            value={currency}
-            onChange={(e) => changeCurrency(e.target.value)}
-            className="text-sm font-medium text-slate-700 bg-white border border-stone-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-600"
-            aria-label="Currency"
-          >
-            {Object.keys(CURRENCIES).map((c) => (
-              <option key={c} value={c}>{CURRENCIES[c]} {c}</option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2">
+            {user?.email && (
+              <span className="hidden sm:inline text-sm text-slate-500 truncate max-w-[160px]">{user.email}</span>
+            )}
+            <select
+              value={currency}
+              onChange={(e) => changeCurrency(e.target.value)}
+              className="text-sm font-medium text-slate-700 bg-white border border-stone-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-600"
+              aria-label="Currency"
+            >
+              {Object.keys(CURRENCIES).map((c) => (
+                <option key={c} value={c}>{CURRENCIES[c]} {c}</option>
+              ))}
+            </select>
+            <button
+              onClick={logout}
+              aria-label="Log out"
+              title="Log out"
+              className="w-9 h-9 rounded-lg bg-white border border-stone-300 flex items-center justify-center text-slate-500 hover:bg-stone-50 hover:text-rose-600 focus:outline-none focus:ring-2 focus:ring-teal-600"
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
         </div>
 
         {/* Month navigator */}

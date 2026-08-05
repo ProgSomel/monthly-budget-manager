@@ -4,6 +4,7 @@ const TYPES = ["income", "expense", "savings", "investment"];
 
 const transactionSchema = new mongoose.Schema(
   {
+    userId: { type: mongoose.Schema.Types.ObjectId, required: true, ref: "User", index: true },
     // Which budget month this entry belongs to, e.g. "2026-08" — the month
     // the user had selected when adding it, not necessarily parsed from `date`.
     month: { type: String, required: true, match: /^\d{4}-\d{2}$/, index: true },
@@ -20,12 +21,13 @@ const transactionSchema = new mongoose.Schema(
         ret.id = ret._id.toString();
         delete ret._id;
         delete ret.__v;
+        delete ret.userId;
       },
     },
   }
 );
 
-// Fast lookups/sorting for a month's transaction list (newest date first).
-transactionSchema.index({ month: 1, date: -1 });
+// Fast lookups/sorting for a user's month transaction list (newest date first).
+transactionSchema.index({ userId: 1, month: 1, date: -1 });
 
 export const Transaction = mongoose.models.Transaction || mongoose.model("Transaction", transactionSchema);

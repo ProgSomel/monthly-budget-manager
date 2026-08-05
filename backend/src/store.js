@@ -1,42 +1,44 @@
+import mongoose from "mongoose";
 import { Transaction } from "./models/Transaction.js";
 import { Setting } from "./models/Setting.js";
 
 const DEFAULT_CURRENCY = "BDT";
 
-export async function getCurrency() {
-  const doc = await Setting.findOne({ key: "currency" }).lean();
+export async function getCurrency(userId) {
+  const doc = await Setting.findOne({ userId, key: "currency" }).lean();
   return doc?.value || DEFAULT_CURRENCY;
 }
 
-export async function setCurrency(value) {
+export async function setCurrency(userId, value) {
   await Setting.findOneAndUpdate(
-    { key: "currency" },
-    { key: "currency", value },
+    { userId, key: "currency" },
+    { userId, key: "currency", value },
     { upsert: true, returnDocument: "after" }
   );
   return value;
 }
 
-export async function listTransactions(month) {
-  const docs = await Transaction.find({ month }).sort({ date: -1, createdAt: -1 });
+export async function listTransactions(userId, month) {
+  const docs = await Transaction.find({ userId, month }).sort({ date: -1, createdAt: -1 });
   return docs.map((d) => d.toJSON());
 }
 
-export async function createTransaction({ month, type, amount, category, note, date }) {
-  const doc = await Transaction.create({ month, type, amount, category, note, date });
+export async function createTransaction(userId, { month, type, amount, category, note, date }) {
+  const doc = await Transaction.create({ userId, month, type, amount, category, note, date });
   return doc.toJSON();
 }
 
-export async function deleteTransaction(id) {
-  const doc = await Transaction.findByIdAndDelete(id);
+export async function deleteTransaction(userId, id) {
+  const doc = await Transaction.findOneAndDelete({ _id: id, userId });
   return Boolean(doc);
 }
 
-// Sums savings + investment across every month EXCEPT `excludeMonth`, via an
-// aggregation pipeline instead of pulling every document into memory.
-export async function getAsideTotals(excludeMonth) {
+// Sums savings + investment across every month EXCEPT `excludeMonth`, for one user.
+export async function getAsideTotals(userId, excludeMonth) {
   const rows = await Transaction.aggregate([
-    { $match: { month: { $ne: excludeMonth }, type: { $in: ["savings", "investment"] } } },
+    // aggregate() bypasses Mongoose's query casting, so userId must be
+    // converted to ObjectId by hand or this $match silently matches nothing.
+    { $match: { userId: new mongoose.Types.ObjectId(userId), month: { $ne: excludeMonth }, type: { $in: ["savings", "investment"] } } },
     { $group: { _id: "$type", total: { $sum: "$amount" } } },
   ]);
   const totals = { savings: 0, investment: 0 };

@@ -8,6 +8,7 @@ import {
   deleteTransaction,
   getAsideTotals,
 } from "./store.js";
+import { requireAuth } from "./middleware/auth.js";
 
 const MONTH_RE = /^\d{4}-\d{2}$/;
 const isValidMonth = (m) => typeof m === "string" && MONTH_RE.test(m);
@@ -31,9 +32,12 @@ export const router = Router();
 
 router.get("/health", (req, res) => res.json({ ok: true }));
 
+// Everything below this line requires a valid "Authorization: Bearer <jwt>" header.
+router.use(requireAuth);
+
 router.get("/settings/currency", async (req, res, next) => {
   try {
-    res.json({ currency: await getCurrency() });
+    res.json({ currency: await getCurrency(req.userId) });
   } catch (e) {
     next(e);
   }
@@ -45,7 +49,7 @@ router.put("/settings/currency", async (req, res, next) => {
     if (typeof currency !== "string" || !currency.trim()) {
       return res.status(400).json({ error: "currency is required" });
     }
-    res.json({ currency: await setCurrency(currency) });
+    res.json({ currency: await setCurrency(req.userId, currency) });
   } catch (e) {
     next(e);
   }
@@ -55,7 +59,7 @@ router.get("/transactions", async (req, res, next) => {
   try {
     const { month } = req.query;
     if (!isValidMonth(month)) return res.status(400).json({ error: "?month=YYYY-MM is required" });
-    res.json(await listTransactions(month));
+    res.json(await listTransactions(req.userId, month));
   } catch (e) {
     next(e);
   }
@@ -68,7 +72,7 @@ router.post("/transactions", async (req, res, next) => {
     if (!isValidNewTxn(txn)) {
       return res.status(400).json({ error: "invalid transaction payload" });
     }
-    const saved = await createTransaction(txn);
+    const saved = await createTransaction(req.userId, txn);
     res.status(201).json(saved);
   } catch (e) {
     next(e);
@@ -79,7 +83,7 @@ router.delete("/transactions/:id", async (req, res, next) => {
   try {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) return res.status(400).json({ error: "invalid id" });
-    const deleted = await deleteTransaction(id);
+    const deleted = await deleteTransaction(req.userId, id);
     if (!deleted) return res.status(404).json({ error: "transaction not found" });
     res.status(204).end();
   } catch (e) {
@@ -90,7 +94,7 @@ router.delete("/transactions/:id", async (req, res, next) => {
 router.get("/aside-totals", async (req, res, next) => {
   try {
     const exclude = typeof req.query.exclude === "string" ? req.query.exclude : undefined;
-    res.json(await getAsideTotals(exclude));
+    res.json(await getAsideTotals(req.userId, exclude));
   } catch (e) {
     next(e);
   }

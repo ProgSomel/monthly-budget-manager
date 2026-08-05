@@ -1,5 +1,6 @@
 import "./globals.css";
 import { Inter, Space_Grotesk } from "next/font/google";
+import { AuthProvider } from "@/lib/AuthContext";
 
 // Replaces the old runtime <link> injection into document.head with
 // next/font, which self-hosts and preloads these at build time.
@@ -25,7 +26,9 @@ export const metadata = {
 export default function RootLayout({ children }) {
   return (
     <html lang="en" className={`${inter.variable} ${spaceGrotesk.variable}`}>
-      <body>{children}</body>
+      <body>
+        <AuthProvider>{children}</AuthProvider>
+      </body>
     </html>
   );
 }
