@@ -24,10 +24,15 @@ const TYPE_META = {
   investment: { color: "violet",  label: "Investments",hex: "#7c3aed" },
 };
 
-// Lent/Borrowed live outside TYPE_META on purpose — they don't belong in the
-// main Add-form type grid (their fields are amount/person/date, not
-// amount/category), but still need label/color metadata for the main
-// transactions list and their own modal.
+// Only Income/Expense are logged from the main Add form. Savings,
+// Investment, Lent, and Borrowed are all "banner tile" types instead — each
+// gets its own all-time modal (opened from the top banners) with its own
+// add/edit/delete flow, so they stay out of MAIN_ADD_TYPES.
+const MAIN_ADD_TYPES = ["income", "expense"];
+
+// Lent/Borrowed live outside TYPE_META on purpose — their fields are
+// amount/person/date, not amount/category — but still need label/color
+// metadata for the main transactions list and their own modal.
 const LEDGER_META = {
   lent:     { label: "Lent",     hex: "#b45309" },
   borrowed: { label: "Borrowed", hex: "#0e7490" },
@@ -228,6 +233,51 @@ export default function BudgetManager() {
     } else {
       const signedAmount = adjustment.direction === "out" ? -adjustment.amount : adjustment.amount;
       setOtherAside((prev) => ({ ...prev, [type]: prev[type] + signedAmount }));
+    }
+  };
+
+  // Add a Savings/Investment entry straight from the all-time modal — the
+  // same in-place add flow Lent/Borrowed already has, just amount/category
+  // instead of amount/person.
+  const addBucketEntry = async (type, { amount, category, note, date }) => {
+    const month = date.slice(0, 7);
+    const saved = await api.createTransaction({ month, type, amount, category, note: note || "", date });
+    setBucketTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
+    if (month === monthParam(current)) {
+      setTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
+    } else {
+      const signedAmount = saved.direction === "out" ? -saved.amount : saved.amount;
+      setOtherAside((prev) => ({ ...prev, [type]: prev[type] + signedAmount }));
+    }
+  };
+
+  // Edit a Savings/Investment entry in place. Unlike Lent/Borrowed (which
+  // has no otherAside split), a bucket's total can live in either the local
+  // txns list (current month) or otherAside (every other month) — reconcile
+  // whichever side owned the entry before and after the edit.
+  const editBucketEntry = async (type, id, fields) => {
+    const prevEntry = bucketTxns.find((t) => t.id === id);
+    const updated = await api.updateTransaction(id, fields);
+    setBucketTxns((list) =>
+      list.map((t) => (t.id === id ? updated : t)).sort((a, b) => b.date.localeCompare(a.date))
+    );
+
+    const curMonth = monthParam(current);
+    const prevInCurrent = prevEntry?.month === curMonth;
+    const nowInCurrent = updated.month === curMonth;
+    const prevSigned = prevEntry ? (prevEntry.direction === "out" ? -prevEntry.amount : prevEntry.amount) : 0;
+    const newSigned = updated.direction === "out" ? -updated.amount : updated.amount;
+
+    if (prevInCurrent && nowInCurrent) {
+      setTxns((list) => list.map((t) => (t.id === id ? updated : t)));
+    } else if (prevInCurrent && !nowInCurrent) {
+      setTxns((list) => list.filter((t) => t.id !== id));
+      setOtherAside((prev) => ({ ...prev, [type]: prev[type] + newSigned }));
+    } else if (!prevInCurrent && nowInCurrent) {
+      setOtherAside((prev) => ({ ...prev, [type]: prev[type] - prevSigned }));
+      setTxns((list) => [updated, ...list].sort((a, b) => b.date.localeCompare(a.date)));
+    } else {
+      setOtherAside((prev) => ({ ...prev, [type]: prev[type] - prevSigned + newSigned }));
     }
   };
 
@@ -463,8 +513,8 @@ export default function BudgetManager() {
           <div className="lg:col-span-3 space-y-4">
             {/* Add form */}
             <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
-                {Object.keys(TYPE_META).map((t) => {
+              <div className="grid grid-cols-2 gap-2 mb-4">
+                {MAIN_ADD_TYPES.map((t) => {
                   const active = type === t;
                   const c = TYPE_META[t].color;
                   return (
@@ -606,6 +656,8 @@ export default function BudgetManager() {
           txns={bucketTxns}
           loading={bucketLoading}
           onClose={closeBucket}
+          onAdd={addBucketEntry}
+          onEdit={editBucketEntry}
           onDelete={deleteBucketTxn}
           onEditTotal={editBucketTotal}
           fmt={fmt}
@@ -672,13 +724,37 @@ function AsideRow({ label, value, pct, color, display }) {
 }
 
 // All-time list for one bucket (savings or investment), opened by clicking
-// its tile in the top banner. Shows every transaction ever logged for it,
-// across all months, each deletable on the spot.
-function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTotal, fmt, display }) {
+// its tile in the top banner. Entries are added, edited, and deleted here —
+// the same in-place flow Lent/Borrowed uses — plus a separate "edit total"
+// shortcut for quickly correcting the running total via an Adjustment entry.
+function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDelete, onEditTotal, fmt, display }) {
   const meta = TYPE_META[type];
-  const [editing, setEditing] = useState(false);
+  const currencyPrefix = fmt(0).replace(/[\d.,]/g, "");
+  const categories = CATEGORIES[type];
+
+  const [editingTotal, setEditingTotal] = useState(false);
   const [editValue, setEditValue] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const [amount, setAmount] = useState("");
+  const [category, setCategory] = useState(categories[0]);
+  const [note, setNote] = useState("");
+  const [date, setDate] = useState(() => isoDate(new Date()));
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState("");
+
+  const [editingId, setEditingId] = useState(null);
+  const [editAmount, setEditAmount] = useState("");
+  const [editCategory, setEditCategory] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [editDate, setEditDate] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  // "Adjustment" entries (from the total-edit shortcut below) carry a
+  // category outside the normal list — fold it into the edit select's
+  // options so it doesn't silently snap to a different one on save.
+  const editCategoryOptions = categories.includes(editCategory) ? categories : [editCategory, ...categories];
 
   // Grouped "category wise" sublist, same idea as Lent/Borrowed's person
   // grouping: each category gets its own section with a running subtotal,
@@ -702,24 +778,70 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTota
 
   const fmtSigned = (v) => (v < 0 ? "−" : "") + fmt(Math.abs(v));
 
-  const startEdit = () => {
+  const startEditTotal = () => {
     setEditValue(String(Math.round(total * 100) / 100));
-    setEditing(true);
+    setEditingTotal(true);
   };
 
-  const cancelEdit = () => setEditing(false);
+  const cancelEditTotal = () => setEditingTotal(false);
 
-  const saveEdit = async () => {
+  const saveEditTotal = async () => {
     const target = parseFloat(editValue);
     if (!Number.isFinite(target) || target < 0) return;
     setSaving(true);
     try {
       await onEditTotal(type, target);
-      setEditing(false);
+      setEditingTotal(false);
     } catch (e) {
       console.error("Could not adjust total:", e);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const canAdd = amount && parseFloat(amount) > 0 && date;
+
+  const submitAdd = async () => {
+    if (!canAdd) return;
+    setAdding(true);
+    setAddError("");
+    try {
+      await onAdd(type, { amount: parseFloat(amount), category, note: note.trim(), date });
+      setAmount("");
+      setCategory(categories[0]);
+      setNote("");
+      setDate(isoDate(new Date()));
+    } catch (e) {
+      setAddError(e.message || "Could not add entry");
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const startEdit = (t) => {
+    setEditingId(t.id);
+    setEditAmount(String(t.amount));
+    setEditCategory(t.category || categories[0]);
+    setEditNote(t.note || "");
+    setEditDate(t.date);
+    setEditError("");
+  };
+
+  const cancelEdit = () => setEditingId(null);
+
+  const saveEdit = async (id) => {
+    if (!editAmount || parseFloat(editAmount) <= 0 || !editDate) return;
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      await onEdit(type, id, {
+        amount: parseFloat(editAmount), category: editCategory, note: editNote.trim(), date: editDate,
+      });
+      setEditingId(null);
+    } catch (e) {
+      setEditError(e.message || "Could not save changes");
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -738,25 +860,25 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTota
         <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 flex-shrink-0 gap-3">
           <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold text-slate-800">{meta.label} · all time</div>
-            {editing ? (
+            {editingTotal ? (
               <div className="flex items-center gap-2 mt-1">
-                <span className="text-slate-400" style={display}>{fmt(0).replace(/[\d.,]/g, "")}</span>
+                <span className="text-slate-400" style={display}>{currencyPrefix}</span>
                 <input
                   type="number" inputMode="decimal" autoFocus min="0"
                   value={editValue}
                   onChange={(e) => setEditValue(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") saveEdit();
-                    if (e.key === "Escape") cancelEdit();
+                    if (e.key === "Enter") saveEditTotal();
+                    if (e.key === "Escape") cancelEditTotal();
                   }}
                   className="w-28 px-2 py-1 rounded-lg border border-stone-300 text-slate-800 text-lg font-bold focus:outline-none focus:ring-2 focus:ring-teal-600"
                   style={display}
                 />
-                <button onClick={saveEdit} disabled={saving} aria-label="Save"
+                <button onClick={saveEditTotal} disabled={saving} aria-label="Save"
                   className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
                   <Check size={14} />
                 </button>
-                <button onClick={cancelEdit} disabled={saving} aria-label="Cancel"
+                <button onClick={cancelEditTotal} disabled={saving} aria-label="Cancel"
                   className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
                   <X size={14} />
                 </button>
@@ -764,7 +886,7 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTota
             ) : (
               <div className="flex items-center gap-2">
                 <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(total)}</div>
-                <button onClick={startEdit} aria-label="Edit total" title="Edit total"
+                <button onClick={startEditTotal} aria-label="Edit total" title="Edit total"
                   className="w-6 h-6 rounded-md flex items-center justify-center text-slate-300 hover:bg-stone-100 hover:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600">
                   <Pencil size={12} />
                 </button>
@@ -775,6 +897,39 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTota
             className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-600 flex-shrink-0">
             <X size={18} />
           </button>
+        </div>
+
+        {/* Add form */}
+        <div className="px-5 py-4 border-b border-stone-100 flex-shrink-0">
+          {addError && (
+            <div className="mb-2 text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{addError}</div>
+          )}
+          <div className="grid grid-cols-2 gap-2 mb-2">
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" style={display}>{currencyPrefix}</span>
+              <input type="number" inputMode="decimal" placeholder="Amount" value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && submitAdd()}
+                className="w-full pl-7 pr-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
+            </div>
+            <select value={category} onChange={(e) => setCategory(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-stone-300 text-slate-800 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-teal-600">
+              {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <input type="text" placeholder="Note (optional)" value={note}
+            onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && submitAdd()}
+            className="w-full mb-2 px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+          <div className="flex gap-2">
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+              className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+            <button onClick={submitAdd} disabled={adding || !canAdd}
+              className="px-4 py-2 rounded-lg text-white font-semibold text-sm flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1"
+              style={{ background: meta.hex }}>
+              <Plus size={15} /> Add
+            </button>
+          </div>
         </div>
 
         <div className="overflow-y-auto flex-1">
@@ -794,23 +949,64 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTota
                 </div>
                 <ul className="divide-y divide-stone-100">
                   {entries.map((t) => (
-                    <li key={t.id} className="flex items-center gap-3 px-5 py-3 group">
-                      <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: catColor(t.category) }} />
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-medium text-slate-800 truncate">
-                          {t.note || <span className="text-slate-400 italic">No note</span>}
+                    <li key={t.id} className="px-5 py-3 group">
+                      {editingId === t.id ? (
+                        <div className="space-y-2">
+                          {editError && (
+                            <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{editError}</div>
+                          )}
+                          <div className="grid grid-cols-2 gap-2">
+                            <input type="number" inputMode="decimal" value={editAmount}
+                              onChange={(e) => setEditAmount(e.target.value)}
+                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
+                            <select value={editCategory} onChange={(e) => setEditCategory(e.target.value)}
+                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-600">
+                              {editCategoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+                            </select>
+                          </div>
+                          <input type="text" placeholder="Note (optional)" value={editNote}
+                            onChange={(e) => setEditNote(e.target.value)}
+                            className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                          <div className="flex gap-2 items-center">
+                            <input type="date" value={editDate}
+                              onChange={(e) => setEditDate(e.target.value)}
+                              className="flex-1 px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                            <button onClick={() => saveEdit(t.id)} disabled={savingEdit} aria-label="Save"
+                              className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
+                              <Check size={14} />
+                            </button>
+                            <button onClick={cancelEdit} disabled={savingEdit} aria-label="Cancel"
+                              className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
+                              <X size={14} />
+                            </button>
+                          </div>
                         </div>
-                        <div className="text-xs text-slate-400">
-                          {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
+                      ) : (
+                        <div className="flex items-center gap-3">
+                          <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: catColor(t.category) }} />
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-medium text-slate-800 truncate">
+                              {t.note || <span className="text-slate-400 italic">No note</span>}
+                            </div>
+                            <div className="text-xs text-slate-400">
+                              {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
+                            </div>
+                          </div>
+                          <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
+                            {t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
+                          </div>
+                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                            <button onClick={() => startEdit(t)} aria-label="Edit transaction"
+                              className="text-slate-300 hover:text-teal-600 focus:outline-none">
+                              <Pencil size={15} />
+                            </button>
+                            <button onClick={() => onDelete(t)} aria-label="Delete transaction"
+                              className="text-slate-300 hover:text-rose-500 focus:outline-none">
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                      <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
-                        {t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
-                      </div>
-                      <button onClick={() => onDelete(t)} aria-label="Delete transaction"
-                        className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">
-                        <Trash2 size={16} />
-                      </button>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -824,8 +1020,8 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTota
 }
 
 // All-time list for Lent or Borrowed, opened by clicking its tile in the
-// lent/borrowed banner. Unlike BucketModal, entries here can be added and
-// edited in place (amount, person, date), not just deleted.
+// lent/borrowed banner. Same add/edit/delete-in-place flow as BucketModal,
+// just amount/person instead of amount/category.
 function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fmt, display }) {
   const meta = LEDGER_META[type];
   const total = txns.reduce((s, t) => s + t.amount, 0);
