@@ -959,9 +959,9 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
           ) : (
             groups.map(({ person: personName, entries, total: personTotal }) => (
               <div key={personName}>
-                <div className="flex items-center justify-between px-5 py-2 bg-stone-50 border-b border-stone-100 sticky top-0">
-                  <span className="text-xs font-semibold text-slate-600 truncate">{personName}</span>
-                  <span className="text-xs font-semibold flex-shrink-0" style={{ ...display, color: meta.hex }}>{fmt(personTotal)}</span>
+                <div className={`flex items-center justify-between px-5 py-3 sticky top-0 ${type === "lent" ? "bg-amber-900" : "bg-cyan-900"}`}>
+                  <span className="text-lg font-bold text-white truncate">{personName}</span>
+                  <span className="text-lg font-bold text-white flex-shrink-0" style={display}>{fmt(personTotal)}</span>
                 </div>
                 <ul className="divide-y divide-stone-100">
                   {entries.map((t) => (
