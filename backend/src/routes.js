@@ -4,6 +4,7 @@ import {
   getCurrency,
   setCurrency,
   listTransactions,
+  listTransactionsByType,
   createTransaction,
   deleteTransaction,
   getAsideTotals,
@@ -14,6 +15,9 @@ const MONTH_RE = /^\d{4}-\d{2}$/;
 const isValidMonth = (m) => typeof m === "string" && MONTH_RE.test(m);
 
 const TYPES = new Set(["income", "expense", "savings", "investment"]);
+// Only these support the "see everything, ever" all-time view (the banner
+// tiles that trigger it only exist for savings/investment).
+const BUCKET_TYPES = new Set(["savings", "investment"]);
 
 function isValidNewTxn(t) {
   return (
@@ -60,6 +64,16 @@ router.get("/transactions", async (req, res, next) => {
     const { month } = req.query;
     if (!isValidMonth(month)) return res.status(400).json({ error: "?month=YYYY-MM is required" });
     res.json(await listTransactions(req.userId, month));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/transactions/by-type/:type", async (req, res, next) => {
+  try {
+    const { type } = req.params;
+    if (!BUCKET_TYPES.has(type)) return res.status(400).json({ error: "type must be savings or investment" });
+    res.json(await listTransactionsByType(req.userId, type));
   } catch (e) {
     next(e);
   }

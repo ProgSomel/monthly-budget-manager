@@ -23,6 +23,13 @@ export async function listTransactions(userId, month) {
   return docs.map((d) => d.toJSON());
 }
 
+// All transactions of one type (savings/investment) across every month —
+// backs the "click Savings/Investments to see everything, ever" view.
+export async function listTransactionsByType(userId, type) {
+  const docs = await Transaction.find({ userId, type }).sort({ date: -1, createdAt: -1 });
+  return docs.map((d) => d.toJSON());
+}
+
 export async function createTransaction(userId, { month, type, amount, category, note, date }) {
   const doc = await Transaction.create({ userId, month, type, amount, category, note, date });
   return doc.toJSON();

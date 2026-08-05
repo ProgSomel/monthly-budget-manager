@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import {
-  Plus, Trash2, ChevronLeft, ChevronRight, Wallet, LogOut,
+  Plus, Trash2, ChevronLeft, ChevronRight, Wallet, LogOut, X,
   ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, Calendar,
 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -50,6 +50,11 @@ export default function BudgetManager() {
   const [loading, setLoading] = useState(true);
   const [currency, setCurrency] = useState("BDT");
   const [otherAside, setOtherAside] = useState({ savings: 0, investment: 0 });
+
+  // All-time Savings/Investments view, opened by clicking the top banner tiles.
+  const [bucket, setBucket] = useState(null); // "savings" | "investment" | null
+  const [bucketTxns, setBucketTxns] = useState([]);
+  const [bucketLoading, setBucketLoading] = useState(false);
 
   const [type, setType] = useState("expense");
   const [amount, setAmount] = useState("");
@@ -137,6 +142,44 @@ export default function BudgetManager() {
     }
   };
 
+  const openBucket = async (t) => {
+    setBucket(t);
+    setBucketLoading(true);
+    try {
+      setBucketTxns(await api.getTransactionsByType(t));
+    } catch (e) {
+      console.error(`Could not load ${t} history:`, e);
+      setBucketTxns([]);
+    } finally {
+      setBucketLoading(false);
+    }
+  };
+
+  const closeBucket = () => setBucket(null);
+
+  // Deleting from the all-time view can remove an entry from a past month
+  // (covered by otherAside) or the current one (covered by local txns) —
+  // update whichever total actually owns it, plus the modal's own list.
+  const deleteBucketTxn = async (t) => {
+    const prevBucketTxns = bucketTxns;
+    const prevTxns = txns;
+    const prevOtherAside = otherAside;
+    setBucketTxns((list) => list.filter((x) => x.id !== t.id));
+    if (t.month === monthParam(current)) {
+      setTxns((list) => list.filter((x) => x.id !== t.id));
+    } else {
+      setOtherAside((prev) => ({ ...prev, [t.type]: prev[t.type] - t.amount }));
+    }
+    try {
+      await api.deleteTransaction(t.id);
+    } catch (e) {
+      console.error("Could not delete transaction:", e);
+      setBucketTxns(prevBucketTxns);
+      setTxns(prevTxns);
+      setOtherAside(prevOtherAside);
+    }
+  };
+
   const totals = useMemo(() => {
     const t = { income: 0, expense: 0, savings: 0, investment: 0 };
     const expenseMap = {};
@@ -180,7 +223,8 @@ export default function BudgetManager() {
           </div>
           <div className="text-3xl sm:text-4xl font-bold text-white mb-4" style={display}>{fmt(portfolio)}</div>
           <div className="grid grid-cols-2 gap-3">
-            <div className="flex items-center gap-2.5">
+            <button onClick={() => openBucket("savings")}
+              className="flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/5 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
               <div className="w-8 h-8 rounded-lg bg-sky-500/20 flex items-center justify-center flex-shrink-0">
                 <PiggyBank size={16} className="text-sky-300" />
               </div>
@@ -188,8 +232,9 @@ export default function BudgetManager() {
                 <div className="text-xs text-teal-300">Savings</div>
                 <div className="text-base font-bold text-white truncate" style={display}>{fmt(totalSavings)}</div>
               </div>
-            </div>
-            <div className="flex items-center gap-2.5">
+            </button>
+            <button onClick={() => openBucket("investment")}
+              className="flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/5 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
               <div className="w-8 h-8 rounded-lg bg-violet-500/20 flex items-center justify-center flex-shrink-0">
                 <TrendingUp size={16} className="text-violet-300" />
               </div>
@@ -197,7 +242,7 @@ export default function BudgetManager() {
                 <div className="text-xs text-teal-300">Investments</div>
                 <div className="text-base font-bold text-white truncate" style={display}>{fmt(totalInvestment)}</div>
               </div>
-            </div>
+            </button>
           </div>
         </div>
 
@@ -417,6 +462,19 @@ export default function BudgetManager() {
           Your data is saved automatically and stays private to you.
         </p>
       </div>
+
+      {bucket && (
+        <BucketModal
+          type={bucket}
+          total={bucket === "savings" ? totalSavings : totalInvestment}
+          txns={bucketTxns}
+          loading={bucketLoading}
+          onClose={closeBucket}
+          onDelete={deleteBucketTxn}
+          fmt={fmt}
+          display={display}
+        />
+      )}
     </div>
   );
 }
@@ -457,6 +515,71 @@ function AsideRow({ label, value, pct, color, display }) {
       </div>
       <div className="h-1.5 rounded-full bg-stone-100 overflow-hidden">
         <div className="h-full rounded-full" style={{ width: `${Math.min(100, pct)}%`, background: color }} />
+      </div>
+    </div>
+  );
+}
+
+// All-time list for one bucket (savings or investment), opened by clicking
+// its tile in the top banner. Shows every transaction ever logged for it,
+// across all months, each deletable on the spot.
+function BucketModal({ type, total, txns, loading, onClose, onDelete, fmt, display }) {
+  const meta = TYPE_META[type];
+  return (
+    <div
+      className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${meta.label} history`}
+    >
+      <div
+        className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 flex-shrink-0">
+          <div>
+            <div className="text-sm font-semibold text-slate-800">{meta.label} · all time</div>
+            <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(total)}</div>
+          </div>
+          <button onClick={onClose} aria-label="Close"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-600">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto flex-1">
+          {loading ? (
+            <div className="p-8 text-center text-sm text-slate-400">Loading…</div>
+          ) : txns.length === 0 ? (
+            <div className="p-10 text-center">
+              <div className="text-sm text-slate-500 font-medium">No {meta.label.toLowerCase()} logged yet.</div>
+            </div>
+          ) : (
+            <ul className="divide-y divide-stone-100">
+              {txns.map((t) => (
+                <li key={t.id} className="flex items-center gap-3 px-5 py-3 group">
+                  <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: catColor(t.category) }} />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-medium text-slate-800 truncate">
+                      {t.category}{t.note && <span className="text-slate-400 font-normal"> · {t.note}</span>}
+                    </div>
+                    <div className="text-xs text-slate-400">
+                      {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
+                    </div>
+                  </div>
+                  <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
+                    −{fmt(t.amount)}
+                  </div>
+                  <button onClick={() => onDelete(t)} aria-label="Delete transaction"
+                    className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">
+                    <Trash2 size={16} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
     </div>
   );

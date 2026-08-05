@@ -33,6 +33,7 @@ export const api = {
     request("/api/settings/currency", { method: "PUT", body: JSON.stringify({ currency }) }),
 
   getTransactions: (month) => request(`/api/transactions?month=${encodeURIComponent(month)}`),
+  getTransactionsByType: (type) => request(`/api/transactions/by-type/${type}`),
   createTransaction: (txn) =>
     request("/api/transactions", { method: "POST", body: JSON.stringify(txn) }),
   deleteTransaction: (id) => request(`/api/transactions/${id}`, { method: "DELETE" }),
