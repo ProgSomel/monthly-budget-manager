@@ -8,6 +8,8 @@ import {
   createTransaction,
   deleteTransaction,
   getAsideTotals,
+  getBucketTotal,
+  adjustBucketTotal,
 } from "./store.js";
 import { requireAuth } from "./middleware/auth.js";
 
@@ -74,6 +76,22 @@ router.get("/transactions/by-type/:type", async (req, res, next) => {
     const { type } = req.params;
     if (!BUCKET_TYPES.has(type)) return res.status(400).json({ error: "type must be savings or investment" });
     res.json(await listTransactionsByType(req.userId, type));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/transactions/:type/adjust", async (req, res, next) => {
+  try {
+    const { type } = req.params;
+    if (!BUCKET_TYPES.has(type)) return res.status(400).json({ error: "type must be savings or investment" });
+    const { target } = req.body || {};
+    if (typeof target !== "number" || !Number.isFinite(target) || target < 0) {
+      return res.status(400).json({ error: "target must be a non-negative number" });
+    }
+    const adjustment = await adjustBucketTotal(req.userId, type, target);
+    const total = await getBucketTotal(req.userId, type);
+    res.json({ adjustment, total });
   } catch (e) {
     next(e);
   }

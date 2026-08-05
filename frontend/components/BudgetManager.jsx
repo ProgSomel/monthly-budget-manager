@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import {
-  Plus, Trash2, ChevronLeft, ChevronRight, Wallet, LogOut, X,
+  Plus, Trash2, ChevronLeft, ChevronRight, Wallet, LogOut, X, Pencil, Check,
   ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, Calendar,
 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -164,11 +164,12 @@ export default function BudgetManager() {
     const prevBucketTxns = bucketTxns;
     const prevTxns = txns;
     const prevOtherAside = otherAside;
+    const signedAmount = t.direction === "out" ? -t.amount : t.amount;
     setBucketTxns((list) => list.filter((x) => x.id !== t.id));
     if (t.month === monthParam(current)) {
       setTxns((list) => list.filter((x) => x.id !== t.id));
     } else {
-      setOtherAside((prev) => ({ ...prev, [t.type]: prev[t.type] - t.amount }));
+      setOtherAside((prev) => ({ ...prev, [t.type]: prev[t.type] - signedAmount }));
     }
     try {
       await api.deleteTransaction(t.id);
@@ -180,11 +181,28 @@ export default function BudgetManager() {
     }
   };
 
+  // Manually correct a bucket's all-time total. The backend figures out the
+  // signed delta and records it as an "Adjustment" transaction dated today —
+  // history stays intact rather than silently overwriting a number.
+  const editBucketTotal = async (type, target) => {
+    const { adjustment } = await api.adjustBucketTotal(type, target);
+    if (!adjustment) return; // target matched the current total; nothing to do
+    setBucketTxns((list) => [adjustment, ...list]);
+    if (adjustment.month === monthParam(current)) {
+      setTxns((list) => [adjustment, ...list]);
+    } else {
+      const signedAmount = adjustment.direction === "out" ? -adjustment.amount : adjustment.amount;
+      setOtherAside((prev) => ({ ...prev, [type]: prev[type] + signedAmount }));
+    }
+  };
+
   const totals = useMemo(() => {
     const t = { income: 0, expense: 0, savings: 0, investment: 0 };
     const expenseMap = {};
     for (const x of txns) {
-      t[x.type] += x.amount;
+      // A direction:"out" entry (e.g. a downward manual adjustment) subtracts
+      // from its bucket instead of adding.
+      t[x.type] += x.direction === "out" ? -x.amount : x.amount;
       if (x.type === "expense") expenseMap[x.category] = (expenseMap[x.category] || 0) + x.amount;
     }
     const byCategory = Object.entries(expenseMap)
@@ -407,7 +425,7 @@ export default function BudgetManager() {
                           </div>
                         </div>
                         <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
-                          {t.type === "income" ? "+" : "−"}{fmt(t.amount)}
+                          {t.type === "income" || t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
                         </div>
                         <button onClick={() => removeTxn(t.id)} aria-label="Delete transaction"
                           className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">
@@ -471,6 +489,7 @@ export default function BudgetManager() {
           loading={bucketLoading}
           onClose={closeBucket}
           onDelete={deleteBucketTxn}
+          onEditTotal={editBucketTotal}
           fmt={fmt}
           display={display}
         />
@@ -523,8 +542,33 @@ function AsideRow({ label, value, pct, color, display }) {
 // All-time list for one bucket (savings or investment), opened by clicking
 // its tile in the top banner. Shows every transaction ever logged for it,
 // across all months, each deletable on the spot.
-function BucketModal({ type, total, txns, loading, onClose, onDelete, fmt, display }) {
+function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTotal, fmt, display }) {
   const meta = TYPE_META[type];
+  const [editing, setEditing] = useState(false);
+  const [editValue, setEditValue] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const startEdit = () => {
+    setEditValue(String(Math.round(total * 100) / 100));
+    setEditing(true);
+  };
+
+  const cancelEdit = () => setEditing(false);
+
+  const saveEdit = async () => {
+    const target = parseFloat(editValue);
+    if (!Number.isFinite(target) || target < 0) return;
+    setSaving(true);
+    try {
+      await onEditTotal(type, target);
+      setEditing(false);
+    } catch (e) {
+      console.error("Could not adjust total:", e);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50"
@@ -537,13 +581,44 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, fmt, displ
         className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 flex-shrink-0">
-          <div>
+        <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 flex-shrink-0 gap-3">
+          <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold text-slate-800">{meta.label} · all time</div>
-            <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(total)}</div>
+            {editing ? (
+              <div className="flex items-center gap-2 mt-1">
+                <span className="text-slate-400" style={display}>{fmt(0).replace(/[\d.,]/g, "")}</span>
+                <input
+                  type="number" inputMode="decimal" autoFocus min="0"
+                  value={editValue}
+                  onChange={(e) => setEditValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveEdit();
+                    if (e.key === "Escape") cancelEdit();
+                  }}
+                  className="w-28 px-2 py-1 rounded-lg border border-stone-300 text-slate-800 text-lg font-bold focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  style={display}
+                />
+                <button onClick={saveEdit} disabled={saving} aria-label="Save"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
+                  <Check size={14} />
+                </button>
+                <button onClick={cancelEdit} disabled={saving} aria-label="Cancel"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
+                  <X size={14} />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(total)}</div>
+                <button onClick={startEdit} aria-label="Edit total" title="Edit total"
+                  className="w-6 h-6 rounded-md flex items-center justify-center text-slate-300 hover:bg-stone-100 hover:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600">
+                  <Pencil size={12} />
+                </button>
+              </div>
+            )}
           </div>
           <button onClick={onClose} aria-label="Close"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-600">
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-600 flex-shrink-0">
             <X size={18} />
           </button>
         </div>
@@ -569,7 +644,7 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, fmt, displ
                     </div>
                   </div>
                   <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
-                    −{fmt(t.amount)}
+                    {t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
                   </div>
                   <button onClick={() => onDelete(t)} aria-label="Delete transaction"
                     className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">

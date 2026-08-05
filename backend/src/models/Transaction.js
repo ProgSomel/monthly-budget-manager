@@ -10,6 +10,11 @@ const transactionSchema = new mongoose.Schema(
     month: { type: String, required: true, match: /^\d{4}-\d{2}$/, index: true },
     type: { type: String, required: true, enum: TYPES },
     amount: { type: Number, required: true, min: 0.01 },
+    // Only meaningful for "savings"/"investment": "in" is the normal case
+    // (and the only option for income/expense). "out" subtracts from that
+    // bucket's total instead of adding — used for manual total corrections
+    // (see routes: POST /transactions/:type/adjust).
+    direction: { type: String, enum: ["in", "out"], default: "in" },
     category: { type: String, required: true, trim: true },
     note: { type: String, default: "", trim: true },
     date: { type: String, required: true }, // ISO date string, e.g. "2026-08-05"

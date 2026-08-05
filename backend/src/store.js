@@ -41,14 +41,60 @@ export async function deleteTransaction(userId, id) {
 }
 
 // Sums savings + investment across every month EXCEPT `excludeMonth`, for one user.
+// A manual-adjustment entry with direction "out" subtracts instead of adding.
 export async function getAsideTotals(userId, excludeMonth) {
   const rows = await Transaction.aggregate([
     // aggregate() bypasses Mongoose's query casting, so userId must be
     // converted to ObjectId by hand or this $match silently matches nothing.
     { $match: { userId: new mongoose.Types.ObjectId(userId), month: { $ne: excludeMonth }, type: { $in: ["savings", "investment"] } } },
-    { $group: { _id: "$type", total: { $sum: "$amount" } } },
+    {
+      $group: {
+        _id: "$type",
+        total: { $sum: { $cond: [{ $eq: ["$direction", "out"] }, { $multiply: ["$amount", -1] }, "$amount"] } },
+      },
+    },
   ]);
   const totals = { savings: 0, investment: 0 };
   for (const row of rows) totals[row._id] = row.total;
   return totals;
+}
+
+// All-time signed total for one bucket (savings/investment), across every month.
+export async function getBucketTotal(userId, type) {
+  const rows = await Transaction.aggregate([
+    { $match: { userId: new mongoose.Types.ObjectId(userId), type } },
+    {
+      $group: {
+        _id: null,
+        total: { $sum: { $cond: [{ $eq: ["$direction", "out"] }, { $multiply: ["$amount", -1] }, "$amount"] } },
+      },
+    },
+  ]);
+  return rows[0]?.total || 0;
+}
+
+// Records whatever transaction is needed to move a bucket's all-time total
+// to `target` — a positive "Adjustment" deposit if target is higher than the
+// current total, a direction:"out" one if lower. Returns null if target
+// already matches (no-op), so callers can tell whether anything changed.
+export async function adjustBucketTotal(userId, type, target) {
+  const current = await getBucketTotal(userId, type);
+  const delta = target - current;
+  if (Math.abs(delta) < 0.005) return null;
+
+  const now = new Date();
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+  const doc = await Transaction.create({
+    userId,
+    month,
+    type,
+    amount: Math.round(Math.abs(delta) * 100) / 100,
+    direction: delta > 0 ? "in" : "out",
+    category: "Adjustment",
+    note: "Manual total adjustment",
+    date,
+  });
+  return doc.toJSON();
 }
