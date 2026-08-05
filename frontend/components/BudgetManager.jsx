@@ -751,10 +751,14 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState("");
 
-  // "Adjustment" entries (from the total-edit shortcut below) carry a
-  // category outside the normal list — fold it into the edit select's
-  // options so it doesn't silently snap to a different one on save.
-  const editCategoryOptions = categories.includes(editCategory) ? categories : [editCategory, ...categories];
+  // Feeds the <datalist> so the category field suggests the preset list plus
+  // any custom names already used (e.g. "Adjustment"), while staying a
+  // free-text input — same idea as Lent/Borrowed's person field.
+  const knownCategories = useMemo(
+    () => [...new Set([...categories, ...txns.map((t) => t.category).filter(Boolean)])].sort((a, b) => a.localeCompare(b)),
+    [txns, categories]
+  );
+  const categoryListId = `${type}-category-list`;
 
   // Grouped "category wise" sublist, same idea as Lent/Borrowed's person
   // grouping: each category gets its own section with a running subtotal,
@@ -799,14 +803,14 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
     }
   };
 
-  const canAdd = amount && parseFloat(amount) > 0 && date;
+  const canAdd = amount && parseFloat(amount) > 0 && category.trim() && date;
 
   const submitAdd = async () => {
     if (!canAdd) return;
     setAdding(true);
     setAddError("");
     try {
-      await onAdd(type, { amount: parseFloat(amount), category, note: note.trim(), date });
+      await onAdd(type, { amount: parseFloat(amount), category: category.trim(), note: note.trim(), date });
       setAmount("");
       setCategory(categories[0]);
       setNote("");
@@ -830,12 +834,12 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
   const cancelEdit = () => setEditingId(null);
 
   const saveEdit = async (id) => {
-    if (!editAmount || parseFloat(editAmount) <= 0 || !editDate) return;
+    if (!editAmount || parseFloat(editAmount) <= 0 || !editCategory.trim() || !editDate) return;
     setSavingEdit(true);
     setEditError("");
     try {
       await onEdit(type, id, {
-        amount: parseFloat(editAmount), category: editCategory, note: editNote.trim(), date: editDate,
+        amount: parseFloat(editAmount), category: editCategory.trim(), note: editNote.trim(), date: editDate,
       });
       setEditingId(null);
     } catch (e) {
@@ -899,6 +903,13 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
           </button>
         </div>
 
+        {/* Feeds both the add and edit category inputs via list={categoryListId} —
+            lets them suggest the preset list (plus any custom ones already
+            used) while staying free-text. */}
+        <datalist id={categoryListId}>
+          {knownCategories.map((c) => <option key={c} value={c} />)}
+        </datalist>
+
         {/* Add form */}
         <div className="px-5 py-4 border-b border-stone-100 flex-shrink-0">
           {addError && (
@@ -912,10 +923,10 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
                 onKeyDown={(e) => e.key === "Enter" && submitAdd()}
                 className="w-full pl-7 pr-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
             </div>
-            <select value={category} onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-stone-300 text-slate-800 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-teal-600">
-              {categories.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
+            <input type="text" placeholder="Category" value={category} list={categoryListId}
+              onChange={(e) => setCategory(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && submitAdd()}
+              className="w-full px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
           </div>
           <input type="text" placeholder="Note (optional)" value={note}
             onChange={(e) => setNote(e.target.value)}
@@ -959,10 +970,9 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
                             <input type="number" inputMode="decimal" value={editAmount}
                               onChange={(e) => setEditAmount(e.target.value)}
                               className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-                            <select value={editCategory} onChange={(e) => setEditCategory(e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-teal-600">
-                              {editCategoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
-                            </select>
+                            <input type="text" placeholder="Category" value={editCategory} list={categoryListId}
+                              onChange={(e) => setEditCategory(e.target.value)}
+                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
                           </div>
                           <input type="text" placeholder="Note (optional)" value={editNote}
                             onChange={(e) => setEditNote(e.target.value)}
