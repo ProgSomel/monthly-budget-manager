@@ -680,6 +680,28 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTota
   const [editValue, setEditValue] = useState("");
   const [saving, setSaving] = useState(false);
 
+  // Grouped "category wise" sublist, same idea as Lent/Borrowed's person
+  // grouping: each category gets its own section with a running subtotal,
+  // entries listed underneath. Subtotals account for direction:"out" entries
+  // (downward manual adjustments) so a category's total nets out correctly.
+  const groups = useMemo(() => {
+    const map = new Map();
+    for (const t of txns) {
+      const key = t.category || "Other";
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(t);
+    }
+    return Array.from(map.entries())
+      .map(([categoryName, entries]) => ({
+        category: categoryName,
+        entries,
+        total: entries.reduce((s, e) => s + (e.direction === "out" ? -e.amount : e.amount), 0),
+      }))
+      .sort((a, b) => b.total - a.total);
+  }, [txns]);
+
+  const fmtSigned = (v) => (v < 0 ? "−" : "") + fmt(Math.abs(v));
+
   const startEdit = () => {
     setEditValue(String(Math.round(total * 100) / 100));
     setEditing(true);
@@ -758,33 +780,42 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTota
         <div className="overflow-y-auto flex-1">
           {loading ? (
             <div className="p-8 text-center text-sm text-slate-400">Loading…</div>
-          ) : txns.length === 0 ? (
+          ) : groups.length === 0 ? (
             <div className="p-10 text-center">
               <div className="text-sm text-slate-500 font-medium">No {meta.label.toLowerCase()} logged yet.</div>
             </div>
           ) : (
-            <ul className="divide-y divide-stone-100">
-              {txns.map((t) => (
-                <li key={t.id} className="flex items-center gap-3 px-5 py-3 group">
-                  <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: catColor(t.category) }} />
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-medium text-slate-800 truncate">
-                      {t.category}{t.note && <span className="text-slate-400 font-normal"> · {t.note}</span>}
-                    </div>
-                    <div className="text-xs text-slate-400">
-                      {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
-                    </div>
-                  </div>
-                  <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
-                    {t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
-                  </div>
-                  <button onClick={() => onDelete(t)} aria-label="Delete transaction"
-                    className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">
-                    <Trash2 size={16} />
-                  </button>
-                </li>
-              ))}
-            </ul>
+            groups.map(({ category: categoryName, entries, total: categoryTotal }) => (
+              <div key={categoryName}>
+                <div className="flex items-center justify-between px-5 py-3 sticky top-0"
+                  style={{ background: catColor(categoryName) }}>
+                  <span className="text-lg font-bold text-white truncate">{categoryName}</span>
+                  <span className="text-lg font-bold text-white flex-shrink-0" style={display}>{fmtSigned(categoryTotal)}</span>
+                </div>
+                <ul className="divide-y divide-stone-100">
+                  {entries.map((t) => (
+                    <li key={t.id} className="flex items-center gap-3 px-5 py-3 group">
+                      <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: catColor(t.category) }} />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-medium text-slate-800 truncate">
+                          {t.note || <span className="text-slate-400 italic">No note</span>}
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
+                        </div>
+                      </div>
+                      <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
+                        {t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
+                      </div>
+                      <button onClick={() => onDelete(t)} aria-label="Delete transaction"
+                        className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">
+                        <Trash2 size={16} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))
           )}
         </div>
       </div>
