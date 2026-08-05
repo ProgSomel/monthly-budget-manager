@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo } from "react";
 import {
   Plus, Trash2, ChevronLeft, ChevronRight, Wallet, LogOut, X, Pencil, Check,
-  ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, Calendar,
+  ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, Calendar, HandCoins, Banknote,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
@@ -23,6 +23,17 @@ const TYPE_META = {
   savings:    { color: "sky",     label: "Savings",    hex: "#0284c7" },
   investment: { color: "violet",  label: "Investments",hex: "#7c3aed" },
 };
+
+// Lent/Borrowed live outside TYPE_META on purpose — they don't belong in the
+// main Add-form type grid (their fields are amount/person/date, not
+// amount/category), but still need label/color metadata for the main
+// transactions list and their own modal.
+const LEDGER_META = {
+  lent:     { label: "Lent",     hex: "#b45309" },
+  borrowed: { label: "Borrowed", hex: "#0e7490" },
+};
+
+const metaFor = (type) => TYPE_META[type] || LEDGER_META[type];
 
 const catColor = (c) => ({
   Food: "#0f766e", Rent: "#b45309", Transport: "#4338ca", Utilities: "#0891b2",
@@ -56,6 +67,13 @@ export default function BudgetManager() {
   const [bucketTxns, setBucketTxns] = useState([]);
   const [bucketLoading, setBucketLoading] = useState(false);
 
+  // All-time Lent/Borrowed ledgers — fetched once up front (not month-scoped),
+  // so their banner tiles and modal have data ready with no per-open fetch.
+  const [lentTxns, setLentTxns] = useState([]);
+  const [borrowedTxns, setBorrowedTxns] = useState([]);
+  const [ledgerLoading, setLedgerLoading] = useState(true);
+  const [ledger, setLedger] = useState(null); // "lent" | "borrowed" | null
+
   const [type, setType] = useState("expense");
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("Food");
@@ -68,6 +86,23 @@ export default function BudgetManager() {
         const { currency: saved } = await api.getCurrency();
         if (saved) setCurrency(saved);
       } catch { /* no saved currency yet */ }
+    })();
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [lent, borrowed] = await Promise.all([
+          api.getTransactionsByType("lent"),
+          api.getTransactionsByType("borrowed"),
+        ]);
+        setLentTxns(lent);
+        setBorrowedTxns(borrowed);
+      } catch (e) {
+        console.error("Could not load lent/borrowed history:", e);
+      } finally {
+        setLedgerLoading(false);
+      }
     })();
   }, []);
 
@@ -196,8 +231,54 @@ export default function BudgetManager() {
     }
   };
 
+  const openLedger = (type) => setLedger(type);
+  const closeLedger = () => setLedger(null);
+  const setLedgerList = (type) => (type === "lent" ? setLentTxns : setBorrowedTxns);
+
+  const addLedgerEntry = async (type, { amount, person, date }) => {
+    const month = date.slice(0, 7);
+    const saved = await api.createTransaction({ month, type, amount, person, note: "", date });
+    setLedgerList(type)((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
+    if (month === monthParam(current)) {
+      setTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
+    }
+  };
+
+  const editLedgerEntry = async (type, id, fields) => {
+    const updated = await api.updateTransaction(id, fields);
+    setLedgerList(type)((list) =>
+      list.map((t) => (t.id === id ? updated : t)).sort((a, b) => b.date.localeCompare(a.date))
+    );
+    // The edited entry may have moved into, out of, or within the currently
+    // viewed month — reconcile the main list rather than assuming either way.
+    setTxns((list) => {
+      const wasShown = list.some((t) => t.id === id);
+      const belongsHere = updated.month === monthParam(current);
+      if (belongsHere) {
+        return wasShown
+          ? list.map((t) => (t.id === id ? updated : t))
+          : [updated, ...list].sort((a, b) => b.date.localeCompare(a.date));
+      }
+      return wasShown ? list.filter((t) => t.id !== id) : list;
+    });
+  };
+
+  const deleteLedgerEntry = async (type, id) => {
+    const prevList = type === "lent" ? lentTxns : borrowedTxns;
+    const prevTxns = txns;
+    setLedgerList(type)((list) => list.filter((t) => t.id !== id));
+    setTxns((list) => list.filter((t) => t.id !== id));
+    try {
+      await api.deleteTransaction(id);
+    } catch (e) {
+      console.error("Could not delete transaction:", e);
+      setLedgerList(type)(prevList);
+      setTxns(prevTxns);
+    }
+  };
+
   const totals = useMemo(() => {
-    const t = { income: 0, expense: 0, savings: 0, investment: 0 };
+    const t = { income: 0, expense: 0, savings: 0, investment: 0, lent: 0, borrowed: 0 };
     const expenseMap = {};
     for (const x of txns) {
       // A direction:"out" entry (e.g. a downward manual adjustment) subtracts
@@ -208,7 +289,9 @@ export default function BudgetManager() {
     const byCategory = Object.entries(expenseMap)
       .map(([name, total]) => ({ name, total }))
       .sort((a, b) => b.total - a.total);
-    const allocated = t.expense + t.savings + t.investment;
+    // Lent money leaves your available balance just like an expense would;
+    // borrowed money is tracked separately and deliberately doesn't affect it.
+    const allocated = t.expense + t.savings + t.investment + t.lent;
     return { ...t, allocated, balance: t.income - allocated, byCategory };
   }, [txns]);
 
@@ -217,6 +300,9 @@ export default function BudgetManager() {
   const totalSavings = otherAside.savings + savings;
   const totalInvestment = otherAside.investment + investment;
   const portfolio = totalSavings + totalInvestment;
+
+  const lentTotal = useMemo(() => lentTxns.reduce((s, t) => s + t.amount, 0), [lentTxns]);
+  const borrowedTotal = useMemo(() => borrowedTxns.reduce((s, t) => s + t.amount, 0), [borrowedTxns]);
 
   const sym = CURRENCIES[currency];
   const fmt = (n) =>
@@ -259,6 +345,35 @@ export default function BudgetManager() {
               <div className="min-w-0">
                 <div className="text-xs text-teal-300">Investments</div>
                 <div className="text-base font-bold text-white truncate" style={display}>{fmt(totalInvestment)}</div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        {/* All-time lent/borrowed banner */}
+        <div className="bg-stone-800 rounded-2xl p-5 sm:p-6 mb-5 shadow-sm">
+          <div className="text-xs font-medium text-stone-300 uppercase tracking-wide mb-4">
+            Lent &amp; borrowed · all time
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <button onClick={() => openLedger("lent")}
+              className="flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/5 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
+              <div className="w-8 h-8 rounded-lg bg-amber-500/20 flex items-center justify-center flex-shrink-0">
+                <HandCoins size={16} className="text-amber-300" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs text-stone-300">Lent out</div>
+                <div className="text-base font-bold text-white truncate" style={display}>{fmt(lentTotal)}</div>
+              </div>
+            </button>
+            <button onClick={() => openLedger("borrowed")}
+              className="flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/5 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
+              <div className="w-8 h-8 rounded-lg bg-cyan-500/20 flex items-center justify-center flex-shrink-0">
+                <Banknote size={16} className="text-cyan-300" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs text-stone-300">Borrowed</div>
+                <div className="text-base font-bold text-white truncate" style={display}>{fmt(borrowedTotal)}</div>
               </div>
             </button>
           </div>
@@ -412,20 +527,23 @@ export default function BudgetManager() {
               ) : (
                 <ul className="divide-y divide-stone-100">
                   {txns.map((t) => {
-                    const meta = TYPE_META[t.type];
+                    const meta = metaFor(t.type);
+                    const isLedger = t.type === "lent" || t.type === "borrowed";
                     return (
                       <li key={t.id} className="flex items-center gap-3 px-5 py-3 group">
-                        <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: catColor(t.category) }} />
+                        <span className="w-2 h-2 rounded-full flex-shrink-0"
+                          style={{ background: isLedger ? meta.hex : catColor(t.category) }} />
                         <div className="flex-1 min-w-0">
                           <div className="text-sm font-medium text-slate-800 truncate">
-                            {t.category}{t.note && <span className="text-slate-400 font-normal"> · {t.note}</span>}
+                            {isLedger ? t.person : t.category}
+                            {t.note && <span className="text-slate-400 font-normal"> · {t.note}</span>}
                           </div>
                           <div className="text-xs text-slate-400">
                             {meta.label.replace(/s$/, "")} · {new Date(t.date).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
                           </div>
                         </div>
                         <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
-                          {t.type === "income" || t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
+                          {t.type === "income" || t.type === "borrowed" || t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
                         </div>
                         <button onClick={() => removeTxn(t.id)} aria-label="Delete transaction"
                           className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">
@@ -490,6 +608,20 @@ export default function BudgetManager() {
           onClose={closeBucket}
           onDelete={deleteBucketTxn}
           onEditTotal={editBucketTotal}
+          fmt={fmt}
+          display={display}
+        />
+      )}
+
+      {ledger && (
+        <LedgerModal
+          type={ledger}
+          txns={ledger === "lent" ? lentTxns : borrowedTxns}
+          loading={ledgerLoading}
+          onClose={closeLedger}
+          onAdd={addLedgerEntry}
+          onEdit={editLedgerEntry}
+          onDelete={deleteLedgerEntry}
           fmt={fmt}
           display={display}
         />
@@ -650,6 +782,191 @@ function BucketModal({ type, total, txns, loading, onClose, onDelete, onEditTota
                     className="text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity focus:outline-none">
                     <Trash2 size={16} />
                   </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// All-time list for Lent or Borrowed, opened by clicking its tile in the
+// lent/borrowed banner. Unlike BucketModal, entries here can be added and
+// edited in place (amount, person, date), not just deleted.
+function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fmt, display }) {
+  const meta = LEDGER_META[type];
+  const total = txns.reduce((s, t) => s + t.amount, 0);
+  const currencyPrefix = fmt(0).replace(/[\d.,]/g, "");
+
+  const [amount, setAmount] = useState("");
+  const [person, setPerson] = useState("");
+  const [date, setDate] = useState(() => isoDate(new Date()));
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState("");
+
+  const [editingId, setEditingId] = useState(null);
+  const [editAmount, setEditAmount] = useState("");
+  const [editPerson, setEditPerson] = useState("");
+  const [editDate, setEditDate] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  const canAdd = amount && parseFloat(amount) > 0 && person.trim() && date;
+
+  const submitAdd = async () => {
+    if (!canAdd) return;
+    setAdding(true);
+    setAddError("");
+    try {
+      await onAdd(type, { amount: parseFloat(amount), person: person.trim(), date });
+      setAmount("");
+      setPerson("");
+      setDate(isoDate(new Date()));
+    } catch (e) {
+      setAddError(e.message || "Could not add entry");
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const startEdit = (t) => {
+    setEditingId(t.id);
+    setEditAmount(String(t.amount));
+    setEditPerson(t.person || "");
+    setEditDate(t.date);
+    setEditError("");
+  };
+
+  const cancelEdit = () => setEditingId(null);
+
+  const saveEdit = async (id) => {
+    if (!editAmount || parseFloat(editAmount) <= 0 || !editPerson.trim() || !editDate) return;
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      await onEdit(type, id, { amount: parseFloat(editAmount), person: editPerson.trim(), date: editDate });
+      setEditingId(null);
+    } catch (e) {
+      setEditError(e.message || "Could not save changes");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${meta.label} history`}
+    >
+      <div
+        className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 flex-shrink-0">
+          <div>
+            <div className="text-sm font-semibold text-slate-800">{meta.label} · all time</div>
+            <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(total)}</div>
+          </div>
+          <button onClick={onClose} aria-label="Close"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-600">
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Add form */}
+        <div className="px-5 py-4 border-b border-stone-100 flex-shrink-0">
+          {addError && (
+            <div className="mb-2 text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{addError}</div>
+          )}
+          <div className="grid grid-cols-2 gap-2 mb-2">
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" style={display}>{currencyPrefix}</span>
+              <input type="number" inputMode="decimal" placeholder="Amount" value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && submitAdd()}
+                className="w-full pl-7 pr-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
+            </div>
+            <input type="text" placeholder="Person's name" value={person}
+              onChange={(e) => setPerson(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && submitAdd()}
+              className="w-full px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+          </div>
+          <div className="flex gap-2">
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+              className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+            <button onClick={submitAdd} disabled={adding || !canAdd}
+              className="px-4 py-2 rounded-lg text-white font-semibold text-sm flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1"
+              style={{ background: meta.hex }}>
+              <Plus size={15} /> Add
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-y-auto flex-1">
+          {loading ? (
+            <div className="p-8 text-center text-sm text-slate-400">Loading…</div>
+          ) : txns.length === 0 ? (
+            <div className="p-10 text-center">
+              <div className="text-sm text-slate-500 font-medium">No {meta.label.toLowerCase()} logged yet.</div>
+            </div>
+          ) : (
+            <ul className="divide-y divide-stone-100">
+              {txns.map((t) => (
+                <li key={t.id} className="px-5 py-3 group">
+                  {editingId === t.id ? (
+                    <div className="space-y-2">
+                      {editError && (
+                        <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{editError}</div>
+                      )}
+                      <div className="grid grid-cols-2 gap-2">
+                        <input type="number" inputMode="decimal" value={editAmount}
+                          onChange={(e) => setEditAmount(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
+                        <input type="text" value={editPerson}
+                          onChange={(e) => setEditPerson(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                      </div>
+                      <div className="flex gap-2 items-center">
+                        <input type="date" value={editDate}
+                          onChange={(e) => setEditDate(e.target.value)}
+                          className="flex-1 px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                        <button onClick={() => saveEdit(t.id)} disabled={savingEdit} aria-label="Save"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
+                          <Check size={14} />
+                        </button>
+                        <button onClick={cancelEdit} disabled={savingEdit} aria-label="Cancel"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
+                          <X size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-3">
+                      <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: meta.hex }} />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-medium text-slate-800 truncate">{t.person}</div>
+                        <div className="text-xs text-slate-400">
+                          {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
+                        </div>
+                      </div>
+                      <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>{fmt(t.amount)}</div>
+                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                        <button onClick={() => startEdit(t)} aria-label="Edit transaction"
+                          className="text-slate-300 hover:text-teal-600 focus:outline-none">
+                          <Pencil size={15} />
+                        </button>
+                        <button onClick={() => onDelete(type, t.id)} aria-label="Delete transaction"
+                          className="text-slate-300 hover:text-rose-500 focus:outline-none">
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

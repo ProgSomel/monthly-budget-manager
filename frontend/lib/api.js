@@ -36,6 +36,8 @@ export const api = {
   getTransactionsByType: (type) => request(`/api/transactions/by-type/${type}`),
   createTransaction: (txn) =>
     request("/api/transactions", { method: "POST", body: JSON.stringify(txn) }),
+  updateTransaction: (id, fields) =>
+    request(`/api/transactions/${id}`, { method: "PUT", body: JSON.stringify(fields) }),
   deleteTransaction: (id) => request(`/api/transactions/${id}`, { method: "DELETE" }),
   adjustBucketTotal: (type, target) =>
     request(`/api/transactions/${type}/adjust`, { method: "POST", body: JSON.stringify({ target }) }),

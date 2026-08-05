@@ -30,9 +30,25 @@ export async function listTransactionsByType(userId, type) {
   return docs.map((d) => d.toJSON());
 }
 
-export async function createTransaction(userId, { month, type, amount, category, note, date }) {
-  const doc = await Transaction.create({ userId, month, type, amount, category, note, date });
+export async function createTransaction(userId, { month, type, amount, category, person, note, date }) {
+  const doc = await Transaction.create({ userId, month, type, amount, category, person, note, date });
   return doc.toJSON();
+}
+
+// Edits an existing transaction's editable fields in place (used by the
+// Lent/Borrowed modal's inline edit — amount, person, and date can all change).
+export async function updateTransaction(userId, id, { amount, category, person, note, date }) {
+  const updates = {};
+  if (amount !== undefined) updates.amount = amount;
+  if (category !== undefined) updates.category = category;
+  if (person !== undefined) updates.person = person;
+  if (note !== undefined) updates.note = note;
+  if (date !== undefined) {
+    updates.date = date;
+    updates.month = date.slice(0, 7);
+  }
+  const doc = await Transaction.findOneAndUpdate({ _id: id, userId }, updates, { new: true });
+  return doc ? doc.toJSON() : null;
 }
 
 export async function deleteTransaction(userId, id) {
