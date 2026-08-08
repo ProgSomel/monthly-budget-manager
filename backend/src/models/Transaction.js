@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-const TYPES = ["income", "expense", "savings", "investment", "lent", "borrowed"];
+const TYPES = ["income", "expense", "savings", "investment", "loss", "lent", "borrowed"];
 
 const transactionSchema = new mongoose.Schema(
   {
@@ -10,12 +10,12 @@ const transactionSchema = new mongoose.Schema(
     month: { type: String, required: true, match: /^\d{4}-\d{2}$/, index: true },
     type: { type: String, required: true, enum: TYPES },
     amount: { type: Number, required: true, min: 0.01 },
-    // Only meaningful for "savings"/"investment": "in" is the normal case
-    // (and the only option for every other type). "out" subtracts from that
-    // bucket's total instead of adding — used for manual total corrections
-    // (see routes: POST /transactions/:type/adjust).
+    // Only meaningful for "savings"/"investment"/"loss": "in" is the normal
+    // case (and the only option for every other type). "out" subtracts from
+    // that bucket's total instead of adding — used for manual total
+    // corrections (see routes: POST /transactions/:type/adjust).
     direction: { type: String, enum: ["in", "out"], default: "in" },
-    // Required for expense/income/savings/investment; unused for lent/borrowed.
+    // Required for expense/income/savings/investment/loss; unused for lent/borrowed.
     category: { type: String, trim: true },
     // Required for lent/borrowed (who the money is with); unused otherwise.
     person: { type: String, trim: true },

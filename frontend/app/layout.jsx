@@ -20,7 +20,7 @@ const spaceGrotesk = Space_Grotesk({
 
 export const metadata = {
   title: "Ledger — Monthly Budget Manager",
-  description: "Track income, expenses, savings, and investments month by month.",
+  description: "Track income, expenses, savings, investments, and losses month by month.",
 };
 
 export default function RootLayout({ children }) {

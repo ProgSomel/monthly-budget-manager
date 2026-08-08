@@ -17,14 +17,14 @@ import { requireAuth } from "./middleware/auth.js";
 const MONTH_RE = /^\d{4}-\d{2}$/;
 const isValidMonth = (m) => typeof m === "string" && MONTH_RE.test(m);
 
-const TYPES = new Set(["income", "expense", "savings", "investment", "lent", "borrowed"]);
+const TYPES = new Set(["income", "expense", "savings", "investment", "loss", "lent", "borrowed"]);
 // Types identified by who the money is with (a free-text name) instead of a category.
 const PERSON_TYPES = new Set(["lent", "borrowed"]);
 // All of these support the "see everything, ever" all-time view (the banner
 // tiles / stat tiles that trigger it).
-const ALL_TIME_TYPES = new Set(["income", "expense", "savings", "investment", "lent", "borrowed"]);
+const ALL_TIME_TYPES = new Set(["income", "expense", "savings", "investment", "loss", "lent", "borrowed"]);
 // Only these support the "edit total" delta-adjustment flow.
-const ADJUSTABLE_TYPES = new Set(["savings", "investment"]);
+const ADJUSTABLE_TYPES = new Set(["savings", "investment", "loss"]);
 
 function isValidNewTxn(t) {
   if (
@@ -84,7 +84,7 @@ router.get("/transactions/by-type/:type", async (req, res, next) => {
   try {
     const { type } = req.params;
     if (!ALL_TIME_TYPES.has(type)) {
-      return res.status(400).json({ error: "type must be income, expense, savings, investment, lent, or borrowed" });
+      return res.status(400).json({ error: "type must be income, expense, savings, investment, loss, lent, or borrowed" });
     }
     res.json(await listTransactionsByType(req.userId, type));
   } catch (e) {
@@ -95,7 +95,7 @@ router.get("/transactions/by-type/:type", async (req, res, next) => {
 router.post("/transactions/:type/adjust", async (req, res, next) => {
   try {
     const { type } = req.params;
-    if (!ADJUSTABLE_TYPES.has(type)) return res.status(400).json({ error: "type must be savings or investment" });
+    if (!ADJUSTABLE_TYPES.has(type)) return res.status(400).json({ error: "type must be savings, investment, or loss" });
     const { target } = req.body || {};
     if (typeof target !== "number" || !Number.isFinite(target) || target < 0) {
       return res.status(400).json({ error: "target must be a non-negative number" });
