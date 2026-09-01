@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo } from "react";
 import {
   Plus, Trash2, ChevronLeft, ChevronRight, Wallet, LogOut, X, Pencil, Check,
-  ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, Calendar, HandCoins, Banknote,
+  ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, TrendingDown, Calendar, HandCoins, Banknote,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
@@ -13,6 +13,7 @@ const CATEGORIES = {
   income: ["Salary", "Freelance", "Gift", "Other"],
   savings: ["Emergency Fund", "General", "Goal Fund", "Other"],
   investment: ["Stocks", "Mutual Funds", "Crypto", "Retirement", "Real Estate", "Other"],
+  loss: ["Investment Loss", "Theft/Fraud", "Bad Debt", "Depreciation", "Other"],
 };
 
 const CURRENCIES = { BDT: "৳", USD: "$", EUR: "€", GBP: "£", INR: "₹" };
@@ -22,23 +23,24 @@ const TYPE_META = {
   expense:    { color: "rose",    label: "Expenses",   hex: "#e11d48" },
   savings:    { color: "sky",     label: "Savings",    hex: "#0284c7" },
   investment: { color: "violet",  label: "Investments",hex: "#7c3aed" },
+  loss:       { color: "orange",  label: "Losses",     hex: "#ea580c" },
 };
 
 // Only Income/Expense are logged from the main Add form. Savings,
-// Investment, Lent, and Borrowed are all "banner tile" types instead — each
-// gets its own modal (opened from the top banners) with its own
+// Investment, Loss, Lent, and Borrowed are all "banner tile" types instead —
+// each gets its own modal (opened from the top banners) with its own
 // add/edit/delete flow, so they stay out of MAIN_ADD_TYPES.
 const MAIN_ADD_TYPES = ["income", "expense"];
 
-// Savings/Investment are the only bucket types with a running "set aside"
-// total that's tracked outside the current month (via otherAside) and can be
+// Savings/Investment/Loss are the bucket types with a running all-time total
+// that's tracked outside the current month (via otherAside) and can be
 // manually corrected (the "edit total" shortcut). Their top banner tile
 // always opens the all-time view; their Stat tile opens the same modal
 // scoped to the current month instead (see openBucket's scope argument and
 // isAllTimeBucket). Income/Expense reuse the same BucketModal for their
 // category sublist, but are always scoped to the current month.
 // Lent/Borrowed follow the all-time-only pattern, via their own LedgerModal.
-const ASIDE_TYPES = new Set(["savings", "investment"]);
+const ASIDE_TYPES = new Set(["savings", "investment", "loss"]);
 
 // Lent/Borrowed live outside TYPE_META on purpose — their fields are
 // amount/person/date, not amount/category — but still need label/color
@@ -57,6 +59,7 @@ const catColor = (c) => ({
   "Emergency Fund": "#0284c7", General: "#0891b2", "Goal Fund": "#2563eb",
   Stocks: "#7c3aed", "Mutual Funds": "#6366f1", Crypto: "#c026d3",
   Retirement: "#9333ea", "Real Estate": "#d97706",
+  "Investment Loss": "#ea580c", "Theft/Fraud": "#dc2626", "Bad Debt": "#b91c1c", Depreciation: "#c2410c",
   Other: "#64748b",
 }[c] || "#64748b");
 
@@ -75,16 +78,17 @@ export default function BudgetManager() {
   const [txns, setTxns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [currency, setCurrency] = useState("BDT");
-  const [otherAside, setOtherAside] = useState({ savings: 0, investment: 0 });
+  const [otherAside, setOtherAside] = useState({ savings: 0, investment: 0, loss: 0 });
 
-  // Category-sublist view (Savings/Investment banner tiles, or Income/Expense
-  // stat tiles) — BucketModal is shared across all four types. Income/Expense
-  // read straight from the month-scoped txns below; Savings/Investment can be
-  // opened either way — all-time from their top banner tile, or scoped to
-  // the current month from their Stat tile — tracked by bucketScope.
-  const [bucket, setBucket] = useState(null); // "savings" | "investment" | "income" | "expense" | null
-  const [bucketScope, setBucketScope] = useState("all"); // "all" | "month" — only meaningful for Savings/Investment
-  const [bucketTxns, setBucketTxns] = useState([]); // all-time list, Savings/Investment only
+  // Category-sublist view (Savings/Investment/Loss banner tiles, or
+  // Income/Expense stat tiles) — BucketModal is shared across all five
+  // types. Income/Expense read straight from the month-scoped txns below;
+  // Savings/Investment/Loss can be opened either way — all-time from their
+  // top banner tile, or scoped to the current month from their Stat tile —
+  // tracked by bucketScope.
+  const [bucket, setBucket] = useState(null); // "savings" | "investment" | "loss" | "income" | "expense" | null
+  const [bucketScope, setBucketScope] = useState("all"); // "all" | "month" — only meaningful for Savings/Investment/Loss
+  const [bucketTxns, setBucketTxns] = useState([]); // all-time list, Savings/Investment/Loss only
   const [bucketLoading, setBucketLoading] = useState(false);
 
   // All-time Lent/Borrowed ledgers — fetched once up front (not month-scoped),
@@ -152,8 +156,9 @@ export default function BudgetManager() {
     })();
   }, []);
 
-  // Sum savings + investment across every stored month EXCEPT the current one.
-  // The current month is added live from local state, so totals stay accurate instantly.
+  // Sum savings + investment + loss across every stored month EXCEPT the
+  // current one. The current month is added live from local state, so
+  // totals stay accurate instantly.
   useEffect(() => {
     let active = true;
     (async () => {
@@ -161,7 +166,7 @@ export default function BudgetManager() {
         const totals = await api.getAsideTotals(monthParam(current));
         if (active) setOtherAside(totals);
       } catch {
-        if (active) setOtherAside({ savings: 0, investment: 0 });
+        if (active) setOtherAside({ savings: 0, investment: 0, loss: 0 });
       }
     })();
     return () => { active = false; };
@@ -430,7 +435,7 @@ export default function BudgetManager() {
   };
 
   const totals = useMemo(() => {
-    const t = { income: 0, expense: 0, savings: 0, investment: 0, lent: 0, borrowed: 0 };
+    const t = { income: 0, expense: 0, savings: 0, investment: 0, loss: 0, lent: 0, borrowed: 0 };
     const expenseMap = {};
     for (const x of txns) {
       // A direction:"out" entry (e.g. a downward manual adjustment) subtracts
@@ -441,16 +446,18 @@ export default function BudgetManager() {
     const byCategory = Object.entries(expenseMap)
       .map(([name, total]) => ({ name, total }))
       .sort((a, b) => b.total - a.total);
-    // Lent money leaves your available balance just like an expense would;
-    // borrowed money is tracked separately and deliberately doesn't affect it.
-    const allocated = t.expense + t.savings + t.investment + t.lent;
+    // Lent money and financial losses both leave your available balance just
+    // like an expense would; borrowed money is tracked separately and
+    // deliberately doesn't affect it.
+    const allocated = t.expense + t.savings + t.investment + t.loss + t.lent;
     return { ...t, allocated, balance: t.income - allocated, byCategory };
   }, [txns]);
 
-  const { income, expense, savings, investment, allocated, balance, byCategory } = totals;
+  const { income, expense, savings, investment, loss, allocated, balance, byCategory } = totals;
 
   const totalSavings = otherAside.savings + savings;
   const totalInvestment = otherAside.investment + investment;
+  const totalLoss = otherAside.loss + loss;
   const portfolio = totalSavings + totalInvestment;
 
   const lentTotal = useMemo(() => lentTxns.reduce((s, t) => s + t.amount, 0), [lentTxns]);
@@ -528,6 +535,22 @@ export default function BudgetManager() {
             </button>
           </div>
         </div>
+
+        {/* All-time financial losses banner */}
+        <button onClick={() => openBucket("loss")}
+          className="w-full text-left bg-orange-950 rounded-2xl p-5 sm:p-6 mb-5 shadow-sm hover:bg-orange-900 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-orange-500/20 flex items-center justify-center flex-shrink-0">
+              <TrendingDown size={18} className="text-orange-300" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-orange-300 uppercase tracking-wide mb-1">
+                Financial losses · all time
+              </div>
+              <div className="text-2xl sm:text-3xl font-bold text-white truncate" style={display}>{fmt(totalLoss)}</div>
+            </div>
+          </div>
+        </button>
 
         {/* All-time lent/borrowed banner */}
         <div className="bg-stone-800 rounded-2xl p-5 sm:p-6 mb-5 shadow-sm">
@@ -620,20 +643,23 @@ export default function BudgetManager() {
             <div className="h-full bg-rose-500" style={{ width: `${pct(expense)}%` }} />
             <div className="h-full bg-sky-500" style={{ width: `${pct(savings)}%` }} />
             <div className="h-full bg-violet-500" style={{ width: `${pct(investment)}%` }} />
+            <div className="h-full bg-orange-500" style={{ width: `${pct(loss)}%` }} />
           </div>
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
             <Legend color="#f43f5e" label="Spent" v={fmt(expense)} />
             <Legend color="#0ea5e9" label="Saved" v={fmt(savings)} />
             <Legend color="#8b5cf6" label="Invested" v={fmt(investment)} />
+            <Legend color="#f97316" label="Lost" v={fmt(loss)} />
             {!overspent && income > 0 && <Legend color="#e7e5e4" label="Unallocated" v={fmt(remaining)} />}
           </div>
 
           {/* Stat tiles */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mt-5">
             <Stat icon={<ArrowUpRight size={16} />} label="Income" value={fmt(income)} tone="emerald" display={display} onClick={() => openBucket("income")} />
             <Stat icon={<ArrowDownRight size={16} />} label="Spent" value={fmt(expense)} tone="rose" display={display} onClick={() => openBucket("expense")} />
             <Stat icon={<PiggyBank size={16} />} label="Saved" value={fmt(savings)} tone="sky" display={display} onClick={() => openBucket("savings", "month")} />
             <Stat icon={<TrendingUp size={16} />} label="Invested" value={fmt(investment)} tone="violet" display={display} onClick={() => openBucket("investment", "month")} />
+            <Stat icon={<TrendingDown size={16} />} label="Lost" value={fmt(loss)} tone="orange" display={display} onClick={() => openBucket("loss", "month")} />
           </div>
         </div>
 
@@ -836,7 +862,7 @@ export default function BudgetManager() {
       {bucket && (
         <BucketModal
           type={bucket}
-          total={isAllTimeBucket(bucket) ? (bucket === "savings" ? totalSavings : totalInvestment) : undefined}
+          total={isAllTimeBucket(bucket) ? { savings: totalSavings, investment: totalInvestment, loss: totalLoss }[bucket] : undefined}
           txns={isAllTimeBucket(bucket) ? bucketTxns : monthBucketTxns}
           loading={isAllTimeBucket(bucket) ? bucketLoading : loading}
           monthLabel={isAllTimeBucket(bucket) ? "all time" : monthLabel(current)}
@@ -883,6 +909,7 @@ function Stat({ icon, label, value, tone, display, onClick }) {
     rose: "bg-rose-50 text-rose-700",
     sky: "bg-sky-50 text-sky-700",
     violet: "bg-violet-50 text-violet-700",
+    orange: "bg-orange-50 text-orange-700",
   };
   const Tag = onClick ? "button" : "div";
   return (

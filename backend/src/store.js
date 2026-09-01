@@ -23,8 +23,8 @@ export async function listTransactions(userId, month) {
   return docs.map((d) => d.toJSON());
 }
 
-// All transactions of one type (savings/investment) across every month —
-// backs the "click Savings/Investments to see everything, ever" view.
+// All transactions of one type (savings/investment/loss/...) across every
+// month — backs the "click a banner tile to see everything, ever" view.
 export async function listTransactionsByType(userId, type) {
   const docs = await Transaction.find({ userId, type }).sort({ date: -1, createdAt: -1 });
   return docs.map((d) => d.toJSON());
@@ -56,13 +56,14 @@ export async function deleteTransaction(userId, id) {
   return Boolean(doc);
 }
 
-// Sums savings + investment across every month EXCEPT `excludeMonth`, for one user.
-// A manual-adjustment entry with direction "out" subtracts instead of adding.
+// Sums savings + investment + loss across every month EXCEPT `excludeMonth`,
+// for one user. A manual-adjustment entry with direction "out" subtracts
+// instead of adding.
 export async function getAsideTotals(userId, excludeMonth) {
   const rows = await Transaction.aggregate([
     // aggregate() bypasses Mongoose's query casting, so userId must be
     // converted to ObjectId by hand or this $match silently matches nothing.
-    { $match: { userId: new mongoose.Types.ObjectId(userId), month: { $ne: excludeMonth }, type: { $in: ["savings", "investment"] } } },
+    { $match: { userId: new mongoose.Types.ObjectId(userId), month: { $ne: excludeMonth }, type: { $in: ["savings", "investment", "loss"] } } },
     {
       $group: {
         _id: "$type",
@@ -70,12 +71,12 @@ export async function getAsideTotals(userId, excludeMonth) {
       },
     },
   ]);
-  const totals = { savings: 0, investment: 0 };
+  const totals = { savings: 0, investment: 0, loss: 0 };
   for (const row of rows) totals[row._id] = row.total;
   return totals;
 }
 
-// All-time signed total for one bucket (savings/investment), across every month.
+// All-time signed total for one bucket (savings/investment/loss), across every month.
 export async function getBucketTotal(userId, type) {
   const rows = await Transaction.aggregate([
     { $match: { userId: new mongoose.Types.ObjectId(userId), type } },
