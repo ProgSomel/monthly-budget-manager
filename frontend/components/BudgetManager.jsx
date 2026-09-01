@@ -26,14 +26,18 @@ const TYPE_META = {
 
 // Only Income/Expense are logged from the main Add form. Savings,
 // Investment, Lent, and Borrowed are all "banner tile" types instead — each
-// gets its own all-time modal (opened from the top banners) with its own
+// gets its own modal (opened from the top banners) with its own
 // add/edit/delete flow, so they stay out of MAIN_ADD_TYPES.
 const MAIN_ADD_TYPES = ["income", "expense"];
 
-// Savings/Investment are the only types with a running "set aside" total
-// that's tracked outside the current month (via otherAside) and can be
-// manually corrected (the "edit total" shortcut). Income/Expense reuse the
-// same BucketModal for their all-time category sublist, but without either.
+// Savings/Investment are the only bucket types with a running "set aside"
+// total that's tracked outside the current month (via otherAside) and can be
+// manually corrected (the "edit total" shortcut). Their top banner tile
+// always opens the all-time view; their Stat tile opens the same modal
+// scoped to the current month instead (see openBucket's scope argument and
+// isAllTimeBucket). Income/Expense reuse the same BucketModal for their
+// category sublist, but are always scoped to the current month.
+// Lent/Borrowed follow the all-time-only pattern, via their own LedgerModal.
 const ASIDE_TYPES = new Set(["savings", "investment"]);
 
 // Lent/Borrowed live outside TYPE_META on purpose — their fields are
@@ -73,10 +77,14 @@ export default function BudgetManager() {
   const [currency, setCurrency] = useState("BDT");
   const [otherAside, setOtherAside] = useState({ savings: 0, investment: 0 });
 
-  // All-time category-sublist view (Savings/Investment banner tiles, or
-  // Income/Expense stat tiles) — BucketModal is shared across all four types.
+  // Category-sublist view (Savings/Investment banner tiles, or Income/Expense
+  // stat tiles) — BucketModal is shared across all four types. Income/Expense
+  // read straight from the month-scoped txns below; Savings/Investment can be
+  // opened either way — all-time from their top banner tile, or scoped to
+  // the current month from their Stat tile — tracked by bucketScope.
   const [bucket, setBucket] = useState(null); // "savings" | "investment" | "income" | "expense" | null
-  const [bucketTxns, setBucketTxns] = useState([]);
+  const [bucketScope, setBucketScope] = useState("all"); // "all" | "month" — only meaningful for Savings/Investment
+  const [bucketTxns, setBucketTxns] = useState([]); // all-time list, Savings/Investment only
   const [bucketLoading, setBucketLoading] = useState(false);
 
   // All-time Lent/Borrowed ledgers — fetched once up front (not month-scoped),
@@ -112,6 +120,22 @@ export default function BudgetManager() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    setLoading(true);
+    (async () => {
+      try {
+        const data = await api.getTransactions(monthParam(current));
+        if (active) setTxns(data);
+      } catch {
+        if (active) setTxns([]);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [current]);
+
+  useEffect(() => {
     (async () => {
       try {
         const [lent, borrowed] = await Promise.all([
@@ -127,22 +151,6 @@ export default function BudgetManager() {
       }
     })();
   }, []);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    (async () => {
-      try {
-        const data = await api.getTransactions(monthParam(current));
-        if (active) setTxns(data);
-      } catch {
-        if (active) setTxns([]);
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => { active = false; };
-  }, [current]);
 
   // Sum savings + investment across every stored month EXCEPT the current one.
   // The current month is added live from local state, so totals stay accurate instantly.
@@ -233,8 +241,19 @@ export default function BudgetManager() {
     }
   };
 
-  const openBucket = async (t) => {
+  // Whether the currently open bucket modal is showing the all-time view.
+  // Income/Expense are never all-time; Savings/Investment depend on which
+  // tile opened them (see openBucket's scope argument).
+  const isAllTimeBucket = (t) => ASIDE_TYPES.has(t) && bucketScope === "all";
+
+  // Income/Expense (and Savings/Investment opened with scope "month") read
+  // straight from the month-scoped txns already loaded — no fetch needed.
+  // Savings/Investment opened with scope "all" (the default, from their top
+  // banner tile) stay all-time and fetch on open.
+  const openBucket = async (t, scope = "all") => {
     setBucket(t);
+    setBucketScope(scope);
+    if (!ASIDE_TYPES.has(t) || scope === "month") return;
     setBucketLoading(true);
     try {
       setBucketTxns(await api.getTransactionsByType(t));
@@ -248,20 +267,29 @@ export default function BudgetManager() {
 
   const closeBucket = () => setBucket(null);
 
-  // Deleting from the all-time view can remove an entry from a past month
-  // (covered by otherAside, for Savings/Investment only) or the current one
-  // (covered by local txns) — update whichever total actually owns it, plus
-  // the modal's own list. Income/Expense have no otherAside equivalent —
-  // their modal total is derived straight from the loaded txns.
+  // Deleting from a bucket modal removes it from whichever list backs that
+  // view: the local month-scoped txns for Income/Expense (and month-scoped
+  // Savings/Investment), or the all-time list (plus otherAside, if the entry
+  // lived outside the current month) for all-time Savings/Investment.
   const deleteBucketTxn = async (t) => {
-    const prevBucketTxns = bucketTxns;
     const prevTxns = txns;
+    if (!isAllTimeBucket(t.type)) {
+      setTxns((list) => list.filter((x) => x.id !== t.id));
+      try {
+        await api.deleteTransaction(t.id);
+      } catch (e) {
+        console.error("Could not delete transaction:", e);
+        setTxns(prevTxns);
+      }
+      return;
+    }
+    const prevBucketTxns = bucketTxns;
     const prevOtherAside = otherAside;
     const signedAmount = t.direction === "out" ? -t.amount : t.amount;
     setBucketTxns((list) => list.filter((x) => x.id !== t.id));
     if (t.month === monthParam(current)) {
       setTxns((list) => list.filter((x) => x.id !== t.id));
-    } else if (ASIDE_TYPES.has(t.type)) {
+    } else {
       setOtherAside((prev) => ({ ...prev, [t.type]: prev[t.type] - signedAmount }));
     }
     try {
@@ -274,9 +302,10 @@ export default function BudgetManager() {
     }
   };
 
-  // Manually correct a bucket's all-time total. The backend figures out the
-  // signed delta and records it as an "Adjustment" transaction dated today —
-  // history stays intact rather than silently overwriting a number.
+  // Manually correct a Savings/Investment bucket's all-time total. The
+  // backend figures out the signed delta and records it as an "Adjustment"
+  // transaction dated today — history stays intact rather than silently
+  // overwriting a number.
   const editBucketTotal = async (type, target) => {
     const { adjustment } = await api.adjustBucketTotal(type, target);
     if (!adjustment) return; // target matched the current total; nothing to do
@@ -289,26 +318,44 @@ export default function BudgetManager() {
     }
   };
 
-  // Add a Savings/Investment/Income/Expense entry straight from the
-  // all-time modal — the same in-place add flow Lent/Borrowed already has,
-  // just amount/category instead of amount/person.
+  // Add a bucket entry straight from its modal — the same in-place add flow
+  // Lent/Borrowed already has, just amount/category instead of amount/person.
+  // Income/Expense (and month-scoped Savings/Investment) are always tagged
+  // with the currently viewed month; all-time Savings/Investment keep
+  // whichever month the chosen date falls in and reconcile against
+  // otherAside if that's not the current one.
   const addBucketEntry = async (type, { amount, category, note, date }) => {
+    if (!isAllTimeBucket(type)) {
+      const saved = await api.createTransaction({ month: monthParam(current), type, amount, category, note: note || "", date });
+      setTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
+      return;
+    }
     const month = date.slice(0, 7);
     const saved = await api.createTransaction({ month, type, amount, category, note: note || "", date });
     setBucketTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
     if (month === monthParam(current)) {
       setTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
-    } else if (ASIDE_TYPES.has(type)) {
+    } else {
       const signedAmount = saved.direction === "out" ? -saved.amount : saved.amount;
       setOtherAside((prev) => ({ ...prev, [type]: prev[type] + signedAmount }));
     }
   };
 
-  // Edit an entry in place. For Savings/Investment (which split their total
-  // between otherAside and the local txns list), reconcile whichever side
-  // owned the entry before and after the edit. Income/Expense have no
-  // otherAside split, so only the local txns list needs reconciling.
+  // Edit a bucket entry in place. Income/Expense (and month-scoped
+  // Savings/Investment): same as the main Transactions list's saveEditTxn —
+  // a date edit can push it into a different month, dropping it out of the
+  // currently viewed list. All-time Savings/Investment: reconcile whichever
+  // side (otherAside or local txns) owned the entry before and after the edit.
   const editBucketEntry = async (type, id, fields) => {
+    if (!isAllTimeBucket(type)) {
+      const updated = await api.updateTransaction(id, fields);
+      setTxns((list) => {
+        if (updated.month !== monthParam(current)) return list.filter((t) => t.id !== id);
+        return list.map((t) => (t.id === id ? updated : t)).sort((a, b) => b.date.localeCompare(a.date));
+      });
+      return;
+    }
+
     const prevEntry = bucketTxns.find((t) => t.id === id);
     const updated = await api.updateTransaction(id, fields);
     setBucketTxns((list) =>
@@ -320,17 +367,16 @@ export default function BudgetManager() {
     const nowInCurrent = updated.month === curMonth;
     const prevSigned = prevEntry ? (prevEntry.direction === "out" ? -prevEntry.amount : prevEntry.amount) : 0;
     const newSigned = updated.direction === "out" ? -updated.amount : updated.amount;
-    const tracksAside = ASIDE_TYPES.has(type);
 
     if (prevInCurrent && nowInCurrent) {
       setTxns((list) => list.map((t) => (t.id === id ? updated : t)));
     } else if (prevInCurrent && !nowInCurrent) {
       setTxns((list) => list.filter((t) => t.id !== id));
-      if (tracksAside) setOtherAside((prev) => ({ ...prev, [type]: prev[type] + newSigned }));
+      setOtherAside((prev) => ({ ...prev, [type]: prev[type] + newSigned }));
     } else if (!prevInCurrent && nowInCurrent) {
-      if (tracksAside) setOtherAside((prev) => ({ ...prev, [type]: prev[type] - prevSigned }));
+      setOtherAside((prev) => ({ ...prev, [type]: prev[type] - prevSigned }));
       setTxns((list) => [updated, ...list].sort((a, b) => b.date.localeCompare(a.date)));
-    } else if (tracksAside) {
+    } else {
       setOtherAside((prev) => ({ ...prev, [type]: prev[type] - prevSigned + newSigned }));
     }
   };
@@ -339,6 +385,8 @@ export default function BudgetManager() {
   const closeLedger = () => setLedger(null);
   const setLedgerList = (type) => (type === "lent" ? setLentTxns : setBorrowedTxns);
 
+  // Add a Lent/Borrowed entry straight from the all-time ledger modal — same
+  // in-place add flow as addBucketEntry's Savings/Investment branch.
   const addLedgerEntry = async (type, { amount, person, date, note }) => {
     const month = date.slice(0, 7);
     const saved = await api.createTransaction({ month, type, amount, person, note: note || "", date });
@@ -407,6 +455,17 @@ export default function BudgetManager() {
 
   const lentTotal = useMemo(() => lentTxns.reduce((s, t) => s + t.amount, 0), [lentTxns]);
   const borrowedTotal = useMemo(() => borrowedTxns.reduce((s, t) => s + t.amount, 0), [borrowedTxns]);
+
+  // Income/Expense (and Savings/Investment opened from their Stat tile,
+  // scope "month") stay scoped to whichever month is currently selected —
+  // filtered straight from the same txns as the rest of the screen, so an
+  // edit there shows up everywhere else immediately. All-time Savings/
+  // Investment (opened from their top banner tile) use the
+  // separately-fetched bucketTxns state instead.
+  const monthBucketTxns = useMemo(
+    () => (bucket && !isAllTimeBucket(bucket) ? txns.filter((t) => t.type === bucket) : []),
+    [txns, bucket, bucketScope]
+  );
 
   // Feeds the main Add form's category <datalist> (and the inline edit
   // field, which may be editing a row of either type) — preset list per
@@ -573,8 +632,8 @@ export default function BudgetManager() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
             <Stat icon={<ArrowUpRight size={16} />} label="Income" value={fmt(income)} tone="emerald" display={display} onClick={() => openBucket("income")} />
             <Stat icon={<ArrowDownRight size={16} />} label="Spent" value={fmt(expense)} tone="rose" display={display} onClick={() => openBucket("expense")} />
-            <Stat icon={<PiggyBank size={16} />} label="Saved" value={fmt(savings)} tone="sky" display={display} />
-            <Stat icon={<TrendingUp size={16} />} label="Invested" value={fmt(investment)} tone="violet" display={display} />
+            <Stat icon={<PiggyBank size={16} />} label="Saved" value={fmt(savings)} tone="sky" display={display} onClick={() => openBucket("savings", "month")} />
+            <Stat icon={<TrendingUp size={16} />} label="Invested" value={fmt(investment)} tone="violet" display={display} onClick={() => openBucket("investment", "month")} />
           </div>
         </div>
 
@@ -657,7 +716,7 @@ export default function BudgetManager() {
                     const meta = metaFor(t.type);
                     const isLedger = t.type === "lent" || t.type === "borrowed";
                     // Savings/Investment/Lent/Borrowed are edited through their own
-                    // all-time modals (opened from the banner tiles) instead.
+                    // modals (opened from the banner tiles) instead.
                     const isInlineEditable = t.type === "income" || t.type === "expense";
 
                     if (isInlineEditable && editingTxnId === t.id) {
@@ -777,14 +836,15 @@ export default function BudgetManager() {
       {bucket && (
         <BucketModal
           type={bucket}
-          total={ASIDE_TYPES.has(bucket) ? (bucket === "savings" ? totalSavings : totalInvestment) : undefined}
-          txns={bucketTxns}
-          loading={bucketLoading}
+          total={isAllTimeBucket(bucket) ? (bucket === "savings" ? totalSavings : totalInvestment) : undefined}
+          txns={isAllTimeBucket(bucket) ? bucketTxns : monthBucketTxns}
+          loading={isAllTimeBucket(bucket) ? bucketLoading : loading}
+          monthLabel={isAllTimeBucket(bucket) ? "all time" : monthLabel(current)}
           onClose={closeBucket}
           onAdd={addBucketEntry}
           onEdit={editBucketEntry}
           onDelete={deleteBucketTxn}
-          onEditTotal={ASIDE_TYPES.has(bucket) ? editBucketTotal : undefined}
+          onEditTotal={isAllTimeBucket(bucket) ? editBucketTotal : undefined}
           fmt={fmt}
           display={display}
         />
@@ -795,6 +855,7 @@ export default function BudgetManager() {
           type={ledger}
           txns={ledger === "lent" ? lentTxns : borrowedTxns}
           loading={ledgerLoading}
+          monthLabel="all time"
           onClose={closeLedger}
           onAdd={addLedgerEntry}
           onEdit={editLedgerEntry}
@@ -852,13 +913,15 @@ function AsideRow({ label, value, pct, color, display }) {
   );
 }
 
-// All-time category sublist for one type (savings, investment, income, or
-// expense), opened by clicking its tile. Entries are added, edited, and
-// deleted here — the same in-place flow Lent/Borrowed uses. Savings/
-// Investment additionally get an "edit total" shortcut for quickly
-// correcting the running total via an Adjustment entry; Income/Expense
-// don't (total/onEditTotal are simply omitted for those).
-function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDelete, onEditTotal, fmt, display }) {
+// Category sublist for one type (savings, investment, income, or expense),
+// opened by clicking its tile. Entries are added, edited, and deleted here —
+// the same in-place flow Lent/Borrowed uses. Income/Expense (and Savings/
+// Investment opened from their Stat tile) are scoped to whichever month is
+// currently selected (monthLabel names it). Savings/Investment opened from
+// their top banner tile stay all-time instead, and additionally get an
+// "edit total" shortcut for quickly correcting the running total via an
+// Adjustment entry — total/onEditTotal are simply omitted otherwise.
+function BucketModal({ type, total, txns, loading, monthLabel, onClose, onAdd, onEdit, onDelete, onEditTotal, fmt, display }) {
   const meta = TYPE_META[type];
   const currencyPrefix = fmt(0).replace(/[\d.,]/g, "");
   const categories = CATEGORIES[type];
@@ -913,9 +976,9 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
 
   const fmtSigned = (v) => (v < 0 ? "−" : "") + fmt(Math.abs(v));
 
-  // Income/Expense (and any other type opened without a precomputed total)
-  // derive their all-time header total straight from the loaded txns —
-  // there's no otherAside equivalent tracking them outside the current month.
+  // Income/Expense (opened without a precomputed total) derive their header
+  // total straight from the loaded txns — there's no otherAside equivalent
+  // tracking them outside the current month.
   const displayTotal = total !== undefined
     ? total
     : txns.reduce((s, t) => s + (t.direction === "out" ? -t.amount : t.amount), 0);
@@ -1001,7 +1064,7 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 flex-shrink-0 gap-3">
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-slate-800">{meta.label} · all time</div>
+            <div className="text-sm font-semibold text-slate-800">{meta.label} · {monthLabel}</div>
             {editingTotal ? (
               <div className="flex items-center gap-2 mt-1">
                 <span className="text-slate-400" style={display}>{currencyPrefix}</span>
@@ -1172,7 +1235,7 @@ function BucketModal({ type, total, txns, loading, onClose, onAdd, onEdit, onDel
 // All-time list for Lent or Borrowed, opened by clicking its tile in the
 // lent/borrowed banner. Same add/edit/delete-in-place flow as BucketModal,
 // just amount/person instead of amount/category.
-function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fmt, display }) {
+function LedgerModal({ type, txns, loading, monthLabel, onClose, onAdd, onEdit, onDelete, fmt, display }) {
   const meta = LEDGER_META[type];
   const total = txns.reduce((s, t) => s + t.amount, 0);
   const currencyPrefix = fmt(0).replace(/[\d.,]/g, "");
@@ -1278,7 +1341,7 @@ function LedgerModal({ type, txns, loading, onClose, onAdd, onEdit, onDelete, fm
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 flex-shrink-0">
           <div>
-            <div className="text-sm font-semibold text-slate-800">{meta.label} · all time</div>
+            <div className="text-sm font-semibold text-slate-800">{meta.label} · {monthLabel}</div>
             <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(total)}</div>
           </div>
           <button onClick={onClose} aria-label="Close"
