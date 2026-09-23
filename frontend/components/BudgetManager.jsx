@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from "react";
 import {
   Plus, Trash2, ChevronLeft, ChevronRight, Wallet, LogOut, X, Pencil, Check,
   ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, TrendingDown, Calendar, HandCoins, Banknote,
+  Layers,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
@@ -455,6 +456,10 @@ export default function BudgetManager() {
 
   const { income, expense, savings, investment, loss, allocated, balance, byCategory } = totals;
 
+  // This month's savings and investment combined — the month-scoped twin of
+  // the all-time `portfolio` figure in the banner.
+  const setAside = savings + investment;
+
   const totalSavings = otherAside.savings + savings;
   const totalInvestment = otherAside.investment + investment;
   const totalLoss = otherAside.loss + loss;
@@ -654,12 +659,13 @@ export default function BudgetManager() {
           </div>
 
           {/* Stat tiles */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mt-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-5">
             <Stat icon={<ArrowUpRight size={16} />} label="Income" value={fmt(income)} tone="emerald" display={display} onClick={() => openBucket("income")} />
             <Stat icon={<ArrowDownRight size={16} />} label="Spent" value={fmt(expense)} tone="rose" display={display} onClick={() => openBucket("expense")} />
+            <Stat icon={<TrendingDown size={16} />} label="Lost" value={fmt(loss)} tone="orange" display={display} onClick={() => openBucket("loss", "month")} />
             <Stat icon={<PiggyBank size={16} />} label="Saved" value={fmt(savings)} tone="sky" display={display} onClick={() => openBucket("savings", "month")} />
             <Stat icon={<TrendingUp size={16} />} label="Invested" value={fmt(investment)} tone="violet" display={display} onClick={() => openBucket("investment", "month")} />
-            <Stat icon={<TrendingDown size={16} />} label="Lost" value={fmt(loss)} tone="orange" display={display} onClick={() => openBucket("loss", "month")} />
+            <Stat icon={<Layers size={16} />} label="Saved + invested" value={fmt(setAside)} tone="teal" display={display} />
           </div>
         </div>
 
@@ -910,6 +916,7 @@ function Stat({ icon, label, value, tone, display, onClick }) {
     sky: "bg-sky-50 text-sky-700",
     violet: "bg-violet-50 text-violet-700",
     orange: "bg-orange-50 text-orange-700",
+    teal: "bg-teal-50 text-teal-700",
   };
   const Tag = onClick ? "button" : "div";
   return (
