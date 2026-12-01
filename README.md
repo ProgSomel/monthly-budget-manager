@@ -131,9 +131,12 @@ instance for production — no code changes needed.
 
 ## Forgot password
 
-`/forgot-password` (linked from the login page) emails a 6-digit code over SMTP.
-Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `MAIL_FROM` in
-`backend/.env` (see `.env.example`; Gmail works with an app password). In
+`/forgot-password` (linked from the login page) emails a 6-digit code. Set
+`BREVO_API_KEY` and `MAIL_FROM` (a sender verified in Brevo) to send through
+Brevo's HTTPS API; this is what production uses, because Render's free plan
+blocks outbound SMTP ports. Alternatively set `SMTP_HOST`, `SMTP_PORT`,
+`SMTP_USER`, `SMTP_PASS` and `MAIL_FROM` for any SMTP server (see
+`.env.example`). In
 development without SMTP the code is printed in the backend console; in
 production (`NODE_ENV=production`) without SMTP the reset is refused.
 
@@ -152,7 +155,8 @@ Without a key, `/api/ai/status` reports `enabled: false` and the website hides e
 - **Frontend:** Vercel, with `NEXT_PUBLIC_API_BASE_URL` set to the backend URL.
 - **Backend:** Render. The `render.yaml` blueprint uses `rootDir: backend` and
   needs `MONGODB_URI` (Atlas) and `FRONTEND_ORIGIN`; `JWT_SECRET` is generated.
-  Add `ANTHROPIC_API_KEY` to enable the AI features.
+  Add `ANTHROPIC_API_KEY` to enable the AI features, and `BREVO_API_KEY` +
+  `MAIL_FROM` for password-reset emails.
   Health check: `/api/health`.
 - **Public pages:** `/privacy` (privacy policy) and `/account/delete` (account
   deletion, which also works logged out). Both are linked from the app's footer

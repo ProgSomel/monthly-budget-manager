@@ -21,13 +21,9 @@ services:
         sync: false # optional: enables the AI features
       - key: NODE_ENV
         value: production
-      - key: SMTP_HOST
-        sync: false # for "Forgot password" emails, e.g. smtp.gmail.com
-      - key: SMTP_PORT
-        sync: false # e.g. 465
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASS
+      # "Forgot password" emails go through Brevo's HTTPS API, because Render's
+      # free plan blocks outbound SMTP ports (SMTP_* vars work on paid plans).
+      - key: BREVO_API_KEY
         sync: false
       - key: MAIL_FROM
-        sync: false # e.g. Budget Manager <you@gmail.com>
+        sync: false # a Brevo-verified sender, e.g. Budget Manager <you@gmail.com>
