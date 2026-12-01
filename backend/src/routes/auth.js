@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { User } from "../models/User.js";
+import { Transaction } from "../models/Transaction.js";
+import { Setting } from "../models/Setting.js";
 import { signToken, requireAuth } from "../middleware/auth.js";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -48,6 +50,30 @@ authRouter.post("/login", async (req, res, next) => {
 
     const token = signToken(user._id.toString());
     res.json({ token, user: user.toJSON() });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Permanently deletes the caller's account and all their data. Requires the
+// password again so a stolen/left-open session can't wipe an account.
+authRouter.delete("/me", requireAuth, async (req, res, next) => {
+  try {
+    const { password } = req.body || {};
+    if (typeof password !== "string") {
+      return res.status(400).json({ error: "Password is required" });
+    }
+    const user = await User.findById(req.userId);
+    if (!user) return res.status(401).json({ error: "User no longer exists" });
+    if (!(await user.comparePassword(password))) {
+      return res.status(403).json({ error: "Incorrect password" });
+    }
+    await Promise.all([
+      Transaction.deleteMany({ userId: user._id }),
+      Setting.deleteMany({ userId: user._id }),
+    ]);
+    await User.deleteOne({ _id: user._id });
+    res.status(204).end();
   } catch (e) {
     next(e);
   }

@@ -27,6 +27,8 @@ export const api = {
   login: (email, password) =>
     request("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   me: () => request("/api/auth/me"),
+  deleteAccount: (password) =>
+    request("/api/auth/me", { method: "DELETE", body: JSON.stringify({ password }) }),
 
   getCurrency: () => request("/api/settings/currency"),
   setCurrency: (currency) =>

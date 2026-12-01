@@ -12,8 +12,15 @@ if (!process.env.JWT_SECRET) {
 
 const app = express();
 
-const allowedOrigin = process.env.FRONTEND_ORIGIN || "http://localhost:3000";
-app.use(cors({ origin: allowedOrigin }));
+// FRONTEND_ORIGIN is a comma-separated list (e.g. the Vercel site URL).
+// The Capacitor Android app always serves its bundled UI from
+// https://localhost, so that origin is allowed too.
+const allowedOrigins = (process.env.FRONTEND_ORIGIN || "http://localhost:3000")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+allowedOrigins.push("https://localhost", "capacitor://localhost");
+app.use(cors({ origin: allowedOrigins }));
 app.use(express.json());
 
 app.use("/api/auth", authRouter);

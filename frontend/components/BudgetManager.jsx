@@ -6,6 +6,7 @@ import {
   ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, TrendingDown, Calendar, HandCoins, Banknote,
   Layers,
 } from "lucide-react";
+import Link from "next/link";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
 
@@ -862,6 +863,11 @@ export default function BudgetManager() {
 
         <p className="text-center text-xs text-slate-400 mt-6">
           Your data is saved automatically and stays private to you.
+        </p>
+        <p className="text-center text-xs text-slate-400 mt-2">
+          <Link href="/privacy" className="hover:text-teal-700 hover:underline">Privacy policy</Link>
+          {" · "}
+          <Link href="/account/delete" className="hover:text-rose-600 hover:underline">Delete account</Link>
         </p>
       </div>
 

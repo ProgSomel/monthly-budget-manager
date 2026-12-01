@@ -1,0 +1,19 @@
+# Render Blueprint for the Express backend.
+# Render dashboard → New → Blueprint → pick this repo. You'll be prompted for
+# the values marked `sync: false`.
+services:
+  - type: web
+    name: monthly-budget-backend
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: MONGODB_URI
+        sync: false # MongoDB Atlas connection string
+      - key: FRONTEND_ORIGIN
+        sync: false # e.g. https://your-site.vercel.app (comma-separate several)
+      - key: JWT_SECRET
+        generateValue: true
