@@ -17,9 +17,11 @@ monthly-budget-manager/
 │       ├── models/          User, Transaction, Setting schemas
 │       ├── store.js         data-access functions used by the routes (all scoped by userId)
 │       ├── routes.js        REST endpoints + input validation
-│       └── routes/auth.js   register / login / me
+│       └── routes/auth.js   register / login / me / delete account
+├── render.yaml          Render blueprint for the backend
 └── frontend/            Next.js 14 App Router, Tailwind CSS, same UI/UX as the original component
     ├── app/login, app/register   auth pages
+    ├── app/privacy, app/account/delete   privacy policy + account deletion (public)
     └── lib/AuthContext.jsx, lib/auth-storage.js   client-side auth state (JWT in localStorage)
 ```
 
@@ -60,19 +62,25 @@ All routes except `/api/health` and `/api/auth/*` require
 
 | Method | Path                                | Body                                             | Description                                        |
 |--------|--------------------------------------|---------------------------------------------------|-----------------------------------------------------|
+| GET    | `/api/health`                        | –                                                   | Liveness check, returns `{ ok: true }`               |
 | POST   | `/api/auth/register`                 | `{ email, password }`                              | Create an account, returns `{ token, user }`         |
 | POST   | `/api/auth/login`                    | `{ email, password }`                              | Returns `{ token, user }`                            |
 | GET    | `/api/auth/me`                       | –                                                   | Returns `{ user }` for the current token             |
+| DELETE | `/api/auth/me`                       | `{ password }`                                     | Permanently delete the account and all its data (204) |
 | GET    | `/api/settings/currency`             | –                                                   | Get saved currency code                             |
 | PUT    | `/api/settings/currency`             | `{ currency }`                                     | Save currency code                                  |
 | GET    | `/api/transactions?month=YYYY-MM`    | –                                                   | List transactions for a month                       |
-| POST   | `/api/transactions`                  | `{ month, type, amount, category, note, date }`    | Create a transaction, returns the saved doc (`id`)   |
+| GET    | `/api/transactions/by-type/:type`    | –                                                   | All-time list of one type (used by the bucket and ledger modals) |
+| POST   | `/api/transactions`                  | `{ month, type, amount, category \| person, note, date }` | Create a transaction, returns the saved doc (`id`)   |
+| PUT    | `/api/transactions/:id`              | `{ amount, category, person, note, date }`         | Edit a transaction in place                         |
 | DELETE | `/api/transactions/:id`              | –                                                   | Delete a transaction by its Mongo `_id`              |
+| POST   | `/api/transactions/:type/adjust`     | `{ target }`                                       | Set a savings/investment/loss all-time total by recording the difference |
 | GET    | `/api/aside-totals?exclude=YYYY-MM`  | –                                                   | Sum of savings/investment across all months except the excluded one, via a Mongo aggregation |
 
-`type` is one of `income \| expense \| savings \| investment`. `month` is
-`YYYY-MM` — the budget month the entry was added under (independent of the
-`date` field, matching the original component's behavior).
+`type` is one of `income | expense | savings | investment | loss | lent | borrowed`.
+`lent`/`borrowed` entries take a `person` instead of a `category`. `month` is
+`YYYY-MM`: the budget month the entry was added under, independent of the
+`date` field (this matches the original component's behavior).
 
 ## Data model (MongoDB)
 
@@ -85,8 +93,9 @@ instance for production — no code changes needed.
 
 ## Notes
 
-- CORS is restricted to `FRONTEND_ORIGIN` (defaults to
-  `http://localhost:3000`); set it as an env var in production.
+- CORS is restricted to `FRONTEND_ORIGIN`, a comma-separated list that
+  defaults to `http://localhost:3000`, plus `https://localhost`, the origin of
+  the Android app's WebView. Set `FRONTEND_ORIGIN` as an env var in production.
 - Fonts are loaded via `next/font/google` in `app/layout.jsx` instead of the
   original runtime `<link>` injection.
 - Adding a transaction now round-trips to the server before it appears in the
@@ -97,3 +106,21 @@ instance for production — no code changes needed.
   frontend and backend are deployed as separate origins (e.g. Vercel +
   Render), which avoids cross-site cookie/CORS complications. Tokens expire
   after 30 days (`backend/src/middleware/auth.js`).
+
+## Deployment
+
+- **Frontend:** Vercel, with `NEXT_PUBLIC_API_BASE_URL` set to the backend URL.
+- **Backend:** Render. The `render.yaml` blueprint uses `rootDir: backend` and
+  needs `MONGODB_URI` (Atlas) and `FRONTEND_ORIGIN`; `JWT_SECRET` is generated.
+  Health check: `/api/health`.
+- **Public pages:** `/privacy` (privacy policy) and `/account/delete` (account
+  deletion, which also works logged out). Both are linked from the app's footer
+  and used by the Google Play listing.
+
+## Android app
+
+The Android app lives in its own repo,
+[monthly-budget-manager-android](https://github.com/ProgSomel/monthly-budget-manager-android).
+It builds this repo's `frontend/` into a static bundle without changing
+anything here, and uses the same backend.
+
