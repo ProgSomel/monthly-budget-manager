@@ -18,6 +18,21 @@ export async function setCurrency(userId, value) {
   return value;
 }
 
+// Monthly spending budget (a single number, 0 = no budget set).
+export async function getBudget(userId) {
+  const doc = await Setting.findOne({ userId, key: "budget" }).lean();
+  return typeof doc?.value === "number" ? doc.value : 0;
+}
+
+export async function setBudget(userId, value) {
+  await Setting.findOneAndUpdate(
+    { userId, key: "budget" },
+    { userId, key: "budget", value },
+    { upsert: true, returnDocument: "after" }
+  );
+  return value;
+}
+
 export async function listTransactions(userId, month) {
   const docs = await Transaction.find({ userId, month }).sort({ date: -1, createdAt: -1 });
   return docs.map((d) => d.toJSON());

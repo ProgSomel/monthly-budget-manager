@@ -3,6 +3,8 @@ import mongoose from "mongoose";
 import {
   getCurrency,
   setCurrency,
+  getBudget,
+  setBudget,
   listTransactions,
   listTransactionsByType,
   createTransaction,
@@ -65,6 +67,26 @@ router.put("/settings/currency", async (req, res, next) => {
       return res.status(400).json({ error: "currency is required" });
     }
     res.json({ currency: await setCurrency(req.userId, currency) });
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/settings/budget", async (req, res, next) => {
+  try {
+    res.json({ budget: await getBudget(req.userId) });
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.put("/settings/budget", async (req, res, next) => {
+  try {
+    const { budget } = req.body || {};
+    if (typeof budget !== "number" || !Number.isFinite(budget) || budget < 0) {
+      return res.status(400).json({ error: "budget must be a non-negative number" });
+    }
+    res.json({ budget: await setBudget(req.userId, budget) });
   } catch (e) {
     next(e);
   }

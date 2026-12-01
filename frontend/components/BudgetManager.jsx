@@ -1,14 +1,20 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
-  Plus, Trash2, ChevronLeft, ChevronRight, Wallet, LogOut, X, Pencil, Check,
+  Plus, Trash2, ChevronLeft, ChevronRight, LogOut, X, Pencil, Check,
   ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, TrendingDown, Calendar, HandCoins, Banknote,
-  Layers,
+  Layers, Sparkles, Search, Download, Target, Utensils, Home, Car, Zap, ShoppingBag, HeartPulse,
+  Clapperboard, Briefcase, Laptop, Gift, Tag, Wand2, AlertTriangle, ThumbsUp, Lightbulb, Flame,
+  CalendarDays, Keyboard, ShieldCheck, Inbox, Bitcoin, Building2, Landmark,
 } from "lucide-react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
+import { computeInsights, suggestCategory } from "@/lib/insights";
+import { Aurora, Logo, AnimatedNumber, ThemeToggle, Modal, CloseButton, ProgressRing, ToastProvider, useToast } from "./ui";
+import { DonutChart, TrendChart } from "./charts";
+
 
 const CATEGORIES = {
   expense: ["Food", "Rent", "Transport", "Utilities", "Shopping", "Health", "Entertainment", "Other"],
@@ -71,12 +77,16 @@ const monthParam = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStar
 const monthLabel = (d) => d.toLocaleString("default", { month: "long", year: "numeric" });
 const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
-export default function BudgetManager() {
+function Dashboard() {
   const { user, logout } = useAuth();
+  const toast = useToast();
+  // Latest viewed month, for callbacks that outlive a render (e.g. toast "Undo").
+  const currentRef = useRef(null);
   const [current, setCurrent] = useState(() => {
     const n = new Date();
     return new Date(n.getFullYear(), n.getMonth(), 1);
   });
+  currentRef.current = current;
   const [txns, setTxns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [currency, setCurrency] = useState("BDT");
@@ -198,19 +208,51 @@ export default function BudgetManager() {
       setTxns((prev) => [saved, ...prev].sort((a, b) => b.date.localeCompare(a.date)));
       setAmount("");
       setNote("");
+      toast(`${TYPE_META[type].label.replace(/s$/, "")} of ${fmt(value)} added`);
     } catch (e) {
       console.error("Could not add transaction:", e);
+      toast({ tone: "error", message: e.message || "Could not add transaction" });
     }
   };
 
   const removeTxn = async (id) => {
     const prev = txns;
+    const prevLent = lentTxns;
+    const prevBorrowed = borrowedTxns;
+    const victim = prev.find((t) => t.id === id);
     setTxns(prev.filter((t) => t.id !== id)); // optimistic
+    // Keep the all-time lent/borrowed wallets in sync with the main list.
+    if (victim?.type === "lent") setLentTxns((l) => l.filter((t) => t.id !== id));
+    if (victim?.type === "borrowed") setBorrowedTxns((l) => l.filter((t) => t.id !== id));
     try {
       await api.deleteTransaction(id);
+      const undoable = victim && (victim.type === "income" || victim.type === "expense");
+      toast({
+        tone: "info",
+        message: "Transaction deleted",
+        action: undoable ? { label: "Undo", onClick: () => restoreTxn(victim) } : undefined,
+      });
     } catch (e) {
       console.error("Could not delete transaction:", e);
       setTxns(prev); // roll back on failure
+      setLentTxns(prevLent);
+      setBorrowedTxns(prevBorrowed);
+      toast({ tone: "error", message: "Could not delete transaction" });
+    }
+  };
+
+  // "Undo" for a deleted income/expense: re-creates it (it gets a new id).
+  const restoreTxn = async (t) => {
+    try {
+      const saved = await api.createTransaction({
+        month: t.month, type: t.type, amount: t.amount, category: t.category, note: t.note || "", date: t.date,
+      });
+      if (saved.month === monthParam(currentRef.current)) {
+        setTxns((list) => [saved, ...list].sort((a, b) => b.date.localeCompare(a.date)));
+      }
+      toast("Transaction restored");
+    } catch (e) {
+      toast({ tone: "error", message: e.message || "Could not restore transaction" });
     }
   };
 
@@ -240,6 +282,7 @@ export default function BudgetManager() {
         return list.map((t) => (t.id === id ? updated : t)).sort((a, b) => b.date.localeCompare(a.date));
       });
       setEditingTxnId(null);
+      toast("Changes saved");
     } catch (e) {
       console.error("Could not save changes:", e);
       setTxnEditError(e.message || "Could not save changes");
@@ -505,191 +548,408 @@ export default function BudgetManager() {
   const remaining = Math.max(0, income - allocated);
   const overspent = balance < 0;
 
-  const font = { fontFamily: "var(--font-inter), system-ui, sans-serif" };
-  const display = { fontFamily: "var(--font-space-grotesk), system-ui, sans-serif", fontVariantNumeric: "tabular-nums" };
+  // ---------- Budget, history, search, shortcuts ----------
+
+  const [budget, setBudget] = useState(0);
+  const [editingBudget, setEditingBudget] = useState(false);
+  const [budgetInput, setBudgetInput] = useState("");
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const { budget: b } = await api.getBudget();
+        setBudget(Number(b) || 0);
+      } catch { /* older backend without the budget route: no budget */ }
+    })();
+  }, []);
+
+  const startEditBudget = () => {
+    setBudgetInput(budget ? String(budget) : "");
+    setEditingBudget(true);
+  };
+
+  const saveBudget = async () => {
+    const v = budgetInput.trim() === "" ? 0 : parseFloat(budgetInput);
+    if (!Number.isFinite(v) || v < 0) return;
+    const prev = budget;
+    setBudget(v);
+    setEditingBudget(false);
+    try {
+      await api.setBudget(v);
+      toast(v > 0 ? `Monthly budget set to ${fmt(v)}` : "Budget removed");
+    } catch (e) {
+      setBudget(prev);
+      toast({ tone: "error", message: e.message || "Could not save budget" });
+    }
+  };
+
+  // The 5 months before the viewed one: feeds the trend chart, the
+  // month-over-month insights, and learned category suggestions.
+  const [history, setHistory] = useState([]); // [{ key, txns }], oldest first
+  const [historyLoading, setHistoryLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    setHistoryLoading(true);
+    const keys = [5, 4, 3, 2, 1].map((n) => monthParam(new Date(current.getFullYear(), current.getMonth() - n, 1)));
+    Promise.all(keys.map((k) => api.getTransactions(k).catch(() => [])))
+      .then((lists) => { if (active) setHistory(keys.map((key, i) => ({ key, txns: lists[i] }))); })
+      .finally(() => { if (active) setHistoryLoading(false); });
+    return () => { active = false; };
+  }, [current]);
+
+  const trendMonths = useMemo(() => {
+    const label = (key, opts) => {
+      const [y, m] = key.split("-").map(Number);
+      return new Date(y, m - 1, 1).toLocaleString("default", opts);
+    };
+    const rows = history.map((h) => ({ key: h.key, ...sumMonth(h.txns) }));
+    rows.push({ key: monthParam(current), income, expense, current: true });
+    return rows.map((r) => ({ ...r, label: label(r.key, { month: "long", year: "numeric" }), short: label(r.key, { month: "short" }) }));
+  }, [history, current, income, expense]);
+
+  const prevMonth = useMemo(() => {
+    const last = history[history.length - 1];
+    const expected = monthParam(new Date(current.getFullYear(), current.getMonth() - 1, 1));
+    return last && last.key === expected ? { ...sumMonth(last.txns), txns: last.txns } : null;
+  }, [history, current]);
+
+  const lentPeople = useMemo(() => new Set(lentTxns.map((t) => t.person)).size, [lentTxns]);
+
+  const insights = useMemo(
+    () => computeInsights({ current, totals, prev: prevMonth, budget, lentTotal, lentPeople, txns, fmt }),
+    // fmt only changes with currency
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [current, totals, prevMonth, budget, lentTotal, lentPeople, txns, currency]
+  );
+
+  // Learned + keyword category suggestion for the note being typed.
+  const learnFrom = useMemo(() => [...txns, ...history.flatMap((h) => h.txns)], [txns, history]);
+  const suggestion = useMemo(() => {
+    const s = suggestCategory(note, type, learnFrom);
+    return s && s !== category ? s : null;
+  }, [note, type, learnFrom, category]);
+
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
+  const filteredTxns = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const match = FILTERS.find(([k]) => k === filter)?.[2];
+    return txns.filter((t) => {
+      if (match && !match.includes(t.type)) return false;
+      if (!q) return true;
+      return [t.category, t.person, t.note, String(t.amount), metaFor(t.type)?.label]
+        .some((v) => v && String(v).toLowerCase().includes(q));
+    });
+  }, [txns, query, filter]);
+
+  const groupedTxns = useMemo(() => {
+    const groups = [];
+    for (const t of filteredTxns) {
+      const key = (t.date || "").slice(0, 10);
+      const last = groups[groups.length - 1];
+      if (last && last.date === key) last.items.push(t);
+      else groups.push({ date: key, items: [t] });
+    }
+    return groups;
+  }, [filteredTxns]);
+
+  const exportCsv = () => {
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = [
+      ["Date", "Type", "Category / person", "Note", "Amount", "Direction"],
+      ...txns.map((t) => [t.date, t.type, t.category || t.person || "", t.note || "", t.amount, t.direction || ""]),
+    ];
+    const csv = rows.map((r) => r.map(esc).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `budget-${monthParam(current)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast(`Exported ${txns.length} transaction${txns.length === 1 ? "" : "s"}`);
+  };
+
+  const now = new Date();
+  const isCurrentMonth = now.getFullYear() === current.getFullYear() && now.getMonth() === current.getMonth();
+  const goToday = () => {
+    const d = new Date();
+    setCurrent(new Date(d.getFullYear(), d.getMonth(), 1));
+  };
+
+  const amountRef = useRef(null);
+  const searchRef = useRef(null);
+
+  // Keyboard shortcuts (ignored while typing or when a modal is open).
+  useEffect(() => {
+    const onKey = (e) => {
+      if (bucket || ledger || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = e.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") shiftMonth(-1);
+      else if (e.key === "ArrowRight") shiftMonth(1);
+      else if (e.key === "n" || e.key === "N") { e.preventDefault(); amountRef.current?.focus(); }
+      else if (e.key === "/") { e.preventDefault(); searchRef.current?.focus(); }
+      else if (e.key === "t" || e.key === "T") goToday();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [bucket, ledger]);
+
+  const hour = now.getHours();
+  const greeting = hour < 5 ? "Working late" : hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const handle = user?.email ? user.email.split("@")[0].split(/[._\-+\d]/)[0] : "";
+  const firstName = handle ? handle.charAt(0).toUpperCase() + handle.slice(1) : "";
+
+  const daysInMonth = new Date(current.getFullYear(), current.getMonth() + 1, 0).getDate();
+  const daysLeft = isCurrentMonth ? daysInMonth - now.getDate() + 1 : 0;
+  const budgetPct = budget > 0 ? (expense / budget) * 100 : 0;
+  const budgetColor = budgetPct >= 100 ? "#f43f5e" : budgetPct >= 80 ? "#f59e0b" : "rgb(var(--brand))";
+  const perDayLeft = budget > expense && daysLeft > 0 ? (budget - expense) / daysLeft : 0;
+
+  const fmtA = (n) => fmt(Math.round(n * 100) / 100);
+  const lent = totals.lent;
 
   return (
-    <div className="min-h-screen bg-stone-100 py-6 px-4 sm:px-6" style={font}>
-      <div className="max-w-5xl mx-auto">
-
-        {/* All-time set-aside banner */}
-        <div className="bg-teal-900 rounded-2xl p-5 sm:p-6 mb-5 shadow-sm">
-          <div className="text-xs font-medium text-teal-300 uppercase tracking-wide mb-1">
-            Total set aside · all time
-          </div>
-          <div className="text-3xl sm:text-4xl font-bold text-white mb-4" style={display}>{fmt(portfolio)}</div>
-          <div className="grid grid-cols-2 gap-3">
-            <button onClick={() => openBucket("savings")}
-              className="flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/5 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
-              <div className="w-8 h-8 rounded-lg bg-sky-500/20 flex items-center justify-center flex-shrink-0">
-                <PiggyBank size={16} className="text-sky-300" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs text-teal-300">Savings</div>
-                <div className="text-base font-bold text-white truncate" style={display}>{fmt(totalSavings)}</div>
-              </div>
-            </button>
-            <button onClick={() => openBucket("investment")}
-              className="flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/5 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
-              <div className="w-8 h-8 rounded-lg bg-violet-500/20 flex items-center justify-center flex-shrink-0">
-                <TrendingUp size={16} className="text-violet-300" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs text-teal-300">Investments</div>
-                <div className="text-base font-bold text-white truncate" style={display}>{fmt(totalInvestment)}</div>
-              </div>
-            </button>
+    <div className="relative min-h-screen font-sans">
+      <Aurora />
+      {/* Top bar */}
+      <header className="sticky top-0 z-30 py-3 bg-canvas/60 backdrop-blur-xl border-b border-line/50">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+          <div className="flex items-center justify-between gap-3">
+            <Logo />
+            <div className="flex items-center gap-2 flex-shrink-0">
+              <select value={currency} onChange={(e) => changeCurrency(e.target.value)} aria-label="Currency"
+                className="h-9 text-sm font-medium text-ink bg-surface/70 border border-line rounded-xl px-2 focus:outline-none focus:ring-2 focus:ring-brand/60">
+                {Object.keys(CURRENCIES).map((c) => (
+                  <option key={c} value={c}>{CURRENCIES[c]} {c}</option>
+                ))}
+              </select>
+              <ThemeToggle />
+              {user?.email && (
+                <div className="hidden md:flex items-center gap-2 pl-3 ml-1 border-l border-line">
+                  <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white" style={GRADIENT}>
+                    {user.email.charAt(0).toUpperCase()}
+                  </div>
+                  <span className="text-sm text-muted truncate max-w-[160px]">{user.email}</span>
+                </div>
+              )}
+              <button onClick={logout} aria-label="Log out" title="Log out" className="btn-ghost w-9 h-9 hover:!text-rose-500">
+                <LogOut size={16} />
+              </button>
+            </div>
           </div>
         </div>
+      </header>
 
-        {/* All-time financial losses banner */}
-        <button onClick={() => openBucket("loss")}
-          className="w-full text-left bg-orange-950 rounded-2xl p-5 sm:p-6 mb-5 shadow-sm hover:bg-orange-900 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-orange-500/20 flex items-center justify-center flex-shrink-0">
-              <TrendingDown size={18} className="text-orange-300" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-orange-300 uppercase tracking-wide mb-1">
-                Financial losses · all time
-              </div>
-              <div className="text-2xl sm:text-3xl font-bold text-white truncate" style={display}>{fmt(totalLoss)}</div>
-            </div>
-          </div>
-        </button>
+      <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-10">
 
-        {/* All-time lent/borrowed banner */}
-        <div className="bg-stone-800 rounded-2xl p-5 sm:p-6 mb-5 shadow-sm">
-          <div className="text-xs font-medium text-stone-300 uppercase tracking-wide mb-4">
-            Lent &amp; borrowed · all time
+        {/* Greeting + month navigation */}
+        <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6 animate-fade-up">
+          <div>
+            <p className="text-sm text-muted">{greeting}{firstName && `, ${firstName}`}</p>
+            <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight text-ink mt-1">
+              Your money in{" "}
+              <span key={monthParam(current)} className="gradient-text inline-block animate-fade-in">
+                {current.toLocaleString("default", { month: "long" })}
+              </span>
+            </h1>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <button onClick={() => openLedger("lent")}
-              className="flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/5 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
-              <div className="w-8 h-8 rounded-lg bg-amber-500/20 flex items-center justify-center flex-shrink-0">
-                <HandCoins size={16} className="text-amber-300" />
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1 rounded-2xl border border-line bg-surface/70 backdrop-blur p-1 shadow-soft">
+              <button onClick={() => shiftMonth(-1)} aria-label="Previous month" className="icon-btn w-8 h-8">
+                <ChevronLeft size={18} />
+              </button>
+              <div key={monthParam(current)} className="num text-sm font-semibold text-ink min-w-[132px] text-center animate-fade-in">
+                {monthLabel(current)}
               </div>
-              <div className="min-w-0">
-                <div className="text-xs text-stone-300">Lent out</div>
-                <div className="text-base font-bold text-white truncate" style={display}>{fmt(lentTotal)}</div>
-              </div>
-            </button>
-            <button onClick={() => openLedger("borrowed")}
-              className="flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/5 focus:outline-none focus:ring-2 focus:ring-white/40 transition-colors">
-              <div className="w-8 h-8 rounded-lg bg-cyan-500/20 flex items-center justify-center flex-shrink-0">
-                <Banknote size={16} className="text-cyan-300" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs text-stone-300">Borrowed</div>
-                <div className="text-base font-bold text-white truncate" style={display}>{fmt(borrowedTotal)}</div>
-              </div>
-            </button>
-          </div>
-        </div>
-
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3 mb-6">
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-teal-800 flex items-center justify-center flex-shrink-0">
-              <Wallet size={18} className="text-teal-50" />
+              <button onClick={() => shiftMonth(1)} aria-label="Next month" className="icon-btn w-8 h-8">
+                <ChevronRight size={18} />
+              </button>
             </div>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-800 tracking-tight truncate" style={display}>Budget Manager</h1>
-          </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
-            {user?.email && (
-              <span className="hidden sm:inline text-sm text-slate-500 truncate max-w-[160px]">{user.email}</span>
+            {!isCurrentMonth && (
+              <button onClick={goToday} className="btn-ghost h-10 px-3 text-sm font-medium gap-1.5 animate-pop-in">
+                <CalendarDays size={15} /> Today
+              </button>
             )}
-            <select
-              value={currency}
-              onChange={(e) => changeCurrency(e.target.value)}
-              className="text-sm font-medium text-slate-700 bg-white border border-stone-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-600"
-              aria-label="Currency"
-            >
-              {Object.keys(CURRENCIES).map((c) => (
-                <option key={c} value={c}>{CURRENCIES[c]} {c}</option>
-              ))}
-            </select>
-            <button
-              onClick={logout}
-              aria-label="Log out"
-              title="Log out"
-              className="w-9 h-9 rounded-lg bg-white border border-stone-300 flex items-center justify-center text-slate-500 hover:bg-stone-50 hover:text-rose-600 focus:outline-none focus:ring-2 focus:ring-teal-600"
-            >
-              <LogOut size={16} />
+            <button onClick={exportCsv} disabled={txns.length === 0} title="Download this month as CSV"
+              className="btn-ghost h-10 px-3 text-sm font-medium gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed">
+              <Download size={15} /> <span className="hidden sm:inline">Export</span>
             </button>
           </div>
-        </div>
+        </section>
 
-        {/* Month navigator */}
-        <div className="flex items-center justify-center gap-4 mb-5">
-          <button onClick={() => shiftMonth(-1)} aria-label="Previous month"
-            className="w-9 h-9 rounded-full bg-white border border-stone-300 flex items-center justify-center text-slate-600 hover:bg-stone-50 focus:outline-none focus:ring-2 focus:ring-teal-600">
-            <ChevronLeft size={18} />
+        {/* Balance hero + budget */}
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+          <div className="card hero-ring p-6 sm:p-7 lg:col-span-2 animate-fade-up" style={{ "--d": "60ms" }}>
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <div className="label mb-2">{overspent ? "Over-allocated by" : "Unallocated balance"}</div>
+                <AnimatedNumber value={Math.abs(balance)} format={(n) => (overspent ? "−" : "") + fmtA(n)}
+                  className={`num block text-4xl sm:text-6xl font-bold tracking-tight truncate ${overspent ? "text-rose-500" : "text-ink"}`} />
+                <div className="text-sm text-muted mt-2">
+                  {income > 0 ? (
+                    <>of <span className="num text-ink font-medium">{fmt(income)}</span> income · {Math.round(Math.min(100, (allocated / income) * 100))}% allocated</>
+                  ) : "Log your income to see where it goes"}
+                </div>
+              </div>
+              <div className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold flex-shrink-0 ${
+                overspent ? "bg-rose-500/15 text-rose-600 dark:text-rose-400" : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+              }`}>
+                {overspent ? <AlertTriangle size={13} /> : <ShieldCheck size={13} />}
+                {overspent ? "Overspent" : "Healthy"}
+              </div>
+            </div>
+
+            <div className="mt-6 h-3 rounded-full bg-raised overflow-hidden flex">
+              {[[expense, "#f43f5e"], [savings, "#0ea5e9"], [investment, "#8b5cf6"], [loss, "#f97316"], [lent, "#d97706"]].map(([v, c], i) => (
+                <div key={i} className="h-full bar-fill" style={{ width: `${pct(Math.max(0, v))}%`, background: c }} />
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1.5 mt-3 text-xs text-muted">
+              <Legend color="#f43f5e" label="Spent" v={fmt(expense)} />
+              <Legend color="#0ea5e9" label="Saved" v={fmt(savings)} />
+              <Legend color="#8b5cf6" label="Invested" v={fmt(investment)} />
+              <Legend color="#f97316" label="Lost" v={fmt(loss)} />
+              {lent > 0 && <Legend color="#d97706" label="Lent" v={fmt(lent)} />}
+              {!overspent && income > 0 && <Legend color="rgb(var(--line))" label="Unallocated" v={fmt(remaining)} />}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-6">
+              <Stat icon={<ArrowUpRight size={16} />} label="Income" value={income} tone="emerald" fmtA={fmtA} onClick={() => openBucket("income")} />
+              <Stat icon={<ArrowDownRight size={16} />} label="Spent" value={expense} tone="rose" fmtA={fmtA} onClick={() => openBucket("expense")} />
+              <Stat icon={<TrendingDown size={16} />} label="Lost" value={loss} tone="orange" fmtA={fmtA} onClick={() => openBucket("loss", "month")} />
+              <Stat icon={<PiggyBank size={16} />} label="Saved" value={savings} tone="sky" fmtA={fmtA} onClick={() => openBucket("savings", "month")} />
+              <Stat icon={<TrendingUp size={16} />} label="Invested" value={investment} tone="violet" fmtA={fmtA} onClick={() => openBucket("investment", "month")} />
+              <Stat icon={<Layers size={16} />} label="Saved + invested" value={setAside} tone="teal" fmtA={fmtA} />
+            </div>
+          </div>
+
+          {/* Monthly budget */}
+          <div className="card p-6 flex flex-col animate-fade-up" style={{ "--d": "120ms" }}>
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-brand/15 text-brand flex items-center justify-center"><Target size={16} /></div>
+                <h2 className="font-display font-semibold text-ink">Monthly budget</h2>
+              </div>
+              {!editingBudget && budget > 0 && (
+                <button onClick={startEditBudget} className="icon-btn w-8 h-8" aria-label="Edit budget"><Pencil size={14} /></button>
+              )}
+            </div>
+
+            {editingBudget ? (
+              <div className="flex-1 flex flex-col justify-center gap-3 animate-fade-in">
+                <label htmlFor="budget-input" className="text-sm text-muted">How much do you want to spend each month?</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-faint num">{sym}</span>
+                  <input id="budget-input" autoFocus type="number" inputMode="decimal" min="0" placeholder="0" value={budgetInput}
+                    onChange={(e) => setBudgetInput(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") saveBudget(); if (e.key === "Escape") setEditingBudget(false); }}
+                    className="field num pl-8 text-lg" />
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={saveBudget} className="btn-primary flex-1">Save</button>
+                  <button onClick={() => setEditingBudget(false)} className="btn-ghost px-4 text-sm">Cancel</button>
+                </div>
+                <p className="text-xs text-faint">Leave empty or 0 to remove it. Applies to every month.</p>
+              </div>
+            ) : budget > 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-5">
+                <ProgressRing pct={budgetPct} size={150} stroke={12} color={budgetColor}>
+                  <AnimatedNumber value={Math.round(budgetPct)} format={(n) => `${Math.round(n)}%`} className="num text-3xl font-bold text-ink" />
+                  <span className="text-xs text-muted">of {fmt(budget)}</span>
+                </ProgressRing>
+                <div className="w-full grid grid-cols-2 gap-2 text-center">
+                  <div className="rounded-2xl bg-raised/70 py-2.5">
+                    <div className="text-[11px] text-muted">{expense > budget ? "Over by" : "Left to spend"}</div>
+                    <div className={`num font-semibold ${expense > budget ? "text-rose-500" : "text-ink"}`}>{fmt(Math.abs(budget - expense))}</div>
+                  </div>
+                  <div className="rounded-2xl bg-raised/70 py-2.5">
+                    <div className="text-[11px] text-muted">{isCurrentMonth ? "Per day left" : "Spent"}</div>
+                    <div className="num font-semibold text-ink">{isCurrentMonth ? fmt(Math.round(perDayLeft)) : fmt(expense)}</div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 py-4">
+                <div className="w-14 h-14 rounded-2xl bg-brand/10 text-brand flex items-center justify-center animate-float"><Target size={26} /></div>
+                <p className="text-sm text-muted max-w-[230px]">Set a monthly spending limit to track your pace and get early warnings.</p>
+                <button onClick={startEditBudget} className="btn-primary"><Plus size={15} /> Set a budget</button>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* All-time wallets */}
+        <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <div className="relative overflow-hidden rounded-3xl p-6 text-white shadow-glow md:col-span-2 animate-fade-up"
+            style={{ "--d": "180ms", backgroundImage: "linear-gradient(135deg, #0f766e, #3730a3 70%, #6d28d9)" }}>
+            <div className="absolute -right-12 -top-12 w-52 h-52 rounded-full bg-white/10 blur-2xl" />
+            <Layers size={110} className="absolute right-4 bottom-2 opacity-[0.07]" />
+            <div className="relative">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/70 mb-1">Total set aside · all time</div>
+              <AnimatedNumber value={portfolio} format={fmtA} className="num block text-3xl sm:text-4xl font-bold truncate" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-5">
+                <WalletButton onClick={() => openBucket("savings")} icon={<PiggyBank size={16} />} label="Savings"
+                  value={<AnimatedNumber value={totalSavings} format={fmtA} />} />
+                <WalletButton onClick={() => openBucket("investment")} icon={<TrendingUp size={16} />} label="Investments"
+                  value={<AnimatedNumber value={totalInvestment} format={fmtA} />} />
+              </div>
+            </div>
+          </div>
+
+          <button onClick={() => openBucket("loss")}
+            className="group relative overflow-hidden rounded-3xl p-6 text-left text-white shadow-lg card-hover animate-fade-up focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            style={{ "--d": "240ms", backgroundImage: "linear-gradient(135deg, #7c2d12, #c2410c 55%, #f97316)" }}>
+            <div className="absolute -right-10 -bottom-10 w-40 h-40 rounded-full bg-white/10 blur-2xl" />
+            <div className="relative flex flex-col h-full">
+              <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center mb-4"><TrendingDown size={18} /></div>
+              <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/70 mb-1">Financial losses · all time</div>
+              <AnimatedNumber value={totalLoss} format={fmtA} className="num block text-2xl sm:text-3xl font-bold truncate" />
+              <div className="mt-auto pt-4 text-xs text-white/70 flex items-center gap-1">
+                View history <ChevronRight size={14} className="transition-transform group-hover:translate-x-1" />
+              </div>
+            </div>
           </button>
-          <div className="text-lg font-semibold text-slate-800 min-w-[180px] text-center" style={display}>
-            {monthLabel(current)}
-          </div>
-          <button onClick={() => shiftMonth(1)} aria-label="Next month"
-            className="w-9 h-9 rounded-full bg-white border border-stone-300 flex items-center justify-center text-slate-600 hover:bg-stone-50 focus:outline-none focus:ring-2 focus:ring-teal-600">
-            <ChevronRight size={18} />
-          </button>
-        </div>
 
-        {/* Balance hero with allocation bar */}
-        <div className="bg-white rounded-2xl border border-stone-200 p-6 mb-4 shadow-sm">
-          <div className="text-sm font-medium text-slate-500 mb-1">
-            {overspent ? "Over budget by" : "Unallocated balance"}
+          <div className="relative overflow-hidden rounded-3xl p-6 text-white shadow-lg animate-fade-up"
+            style={{ "--d": "300ms", backgroundImage: "linear-gradient(135deg, #0f172a, #334155)" }}>
+            <div className="absolute -left-10 -top-10 w-40 h-40 rounded-full bg-amber-400/10 blur-2xl" />
+            <div className="relative">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/70 mb-3">Lent &amp; borrowed · all time</div>
+              <div className="space-y-2.5">
+                <WalletButton onClick={() => openLedger("lent")} icon={<HandCoins size={16} className="text-amber-300" />} label="Lent out"
+                  value={<AnimatedNumber value={lentTotal} format={fmtA} />} />
+                <WalletButton onClick={() => openLedger("borrowed")} icon={<Banknote size={16} className="text-cyan-300" />} label="Borrowed"
+                  value={<AnimatedNumber value={borrowedTotal} format={fmtA} />} />
+              </div>
+            </div>
           </div>
-          <div className={`text-4xl sm:text-5xl font-bold mb-4 ${overspent ? "text-rose-600" : "text-slate-800"}`} style={display}>
-            {overspent ? "−" : ""}{fmt(Math.abs(balance))}
-          </div>
+        </section>
 
-          {/* Stacked allocation of income */}
-          <div className="h-2.5 rounded-full bg-stone-100 overflow-hidden flex mb-2">
-            <div className="h-full bg-rose-500" style={{ width: `${pct(expense)}%` }} />
-            <div className="h-full bg-sky-500" style={{ width: `${pct(savings)}%` }} />
-            <div className="h-full bg-violet-500" style={{ width: `${pct(investment)}%` }} />
-            <div className="h-full bg-orange-500" style={{ width: `${pct(loss)}%` }} />
-          </div>
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
-            <Legend color="#f43f5e" label="Spent" v={fmt(expense)} />
-            <Legend color="#0ea5e9" label="Saved" v={fmt(savings)} />
-            <Legend color="#8b5cf6" label="Invested" v={fmt(investment)} />
-            <Legend color="#f97316" label="Lost" v={fmt(loss)} />
-            {!overspent && income > 0 && <Legend color="#e7e5e4" label="Unallocated" v={fmt(remaining)} />}
-          </div>
-
-          {/* Stat tiles */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-5">
-            <Stat icon={<ArrowUpRight size={16} />} label="Income" value={fmt(income)} tone="emerald" display={display} onClick={() => openBucket("income")} />
-            <Stat icon={<ArrowDownRight size={16} />} label="Spent" value={fmt(expense)} tone="rose" display={display} onClick={() => openBucket("expense")} />
-            <Stat icon={<TrendingDown size={16} />} label="Lost" value={fmt(loss)} tone="orange" display={display} onClick={() => openBucket("loss", "month")} />
-            <Stat icon={<PiggyBank size={16} />} label="Saved" value={fmt(savings)} tone="sky" display={display} onClick={() => openBucket("savings", "month")} />
-            <Stat icon={<TrendingUp size={16} />} label="Invested" value={fmt(investment)} tone="violet" display={display} onClick={() => openBucket("investment", "month")} />
-            <Stat icon={<Layers size={16} />} label="Saved + invested" value={fmt(setAside)} tone="teal" display={display} />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+        <section className="grid grid-cols-1 lg:grid-cols-5 gap-4">
           {/* Left: add + list */}
           <div className="lg:col-span-3 space-y-4">
-            {/* Add form */}
-            <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
-              <div className="grid grid-cols-2 gap-2 mb-4">
-                {MAIN_ADD_TYPES.map((t) => {
-                  const active = type === t;
-                  const c = TYPE_META[t].color;
-                  return (
-                    <button key={t} onClick={() => switchType(t)}
-                      className={`py-2 rounded-lg text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1 ${
-                        active
-                          ? `text-white bg-${c}-600 focus:ring-${c}-600`
-                          : "bg-stone-100 text-slate-500 hover:bg-stone-200 focus:ring-stone-400"
-                      }`}>
-                      {TYPE_META[t].label}
-                    </button>
-                  );
-                })}
+            <div className="card p-5 sm:p-6 animate-fade-up" style={{ "--d": "200ms" }}>
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-display font-semibold text-ink text-lg">Quick add</h2>
+                <span className="hidden sm:flex items-center gap-1.5 text-[11px] text-faint">Press <kbd className="kbd">N</kbd></span>
+              </div>
+
+              {/* Segmented income/expense switch with sliding indicator */}
+              <div className="relative grid grid-cols-2 p-1 rounded-2xl bg-raised mb-4">
+                <div className="absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-xl shadow-md transition-all duration-300 ease-out"
+                  style={{
+                    transform: type === "expense" ? "translateX(100%)" : "translateX(0)",
+                    backgroundImage: type === "income" ? "linear-gradient(135deg,#059669,#10b981)" : "linear-gradient(135deg,#e11d48,#fb7185)",
+                  }} />
+                {MAIN_ADD_TYPES.map((t) => (
+                  <button key={t} onClick={() => switchType(t)}
+                    className={`relative z-10 py-2 text-sm font-semibold rounded-xl transition-colors flex items-center justify-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 ${
+                      type === t ? "text-white" : "text-muted hover:text-ink"
+                    }`}>
+                    {t === "income" ? <ArrowUpRight size={15} /> : <ArrowDownRight size={15} />} {TYPE_META[t].label}
+                  </button>
+                ))}
               </div>
 
               <datalist id={categoryListId("income")}>
@@ -699,176 +959,261 @@ export default function BudgetManager() {
                 {mainKnownCategories.expense.map((c) => <option key={c} value={c} />)}
               </datalist>
 
-              <div className="grid grid-cols-2 gap-3 mb-3">
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" style={display}>{sym}</span>
-                  <input type="number" inputMode="decimal" placeholder="0" value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && addTxn()}
-                    className="w-full pl-7 pr-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-                </div>
-                <input type="text" placeholder="Category" value={category} list={categoryListId(type)}
-                  onChange={(e) => setCategory(e.target.value)}
+              <div className="relative mb-3">
+                <span className="absolute left-4 top-1/2 -translate-y-1/2 text-2xl text-faint num">{sym}</span>
+                <input ref={amountRef} type="number" inputMode="decimal" placeholder="0.00" value={amount} aria-label="Amount"
+                  onChange={(e) => setAmount(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && addTxn()}
-                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600" />
+                  className="field num pl-11 py-3.5 text-2xl font-semibold" />
               </div>
 
-              <div className="grid grid-cols-2 gap-3 mb-4">
-                <input type="text" placeholder="Note (optional)" value={note}
+              {/* One-tap category chips */}
+              <div className="flex gap-2 overflow-x-auto -mx-1 px-1 pb-2 mb-1">
+                {CATEGORIES[type].map((c) => {
+                  const active = category === c;
+                  return (
+                    <button key={c} onClick={() => setCategory(c)}
+                      className={`chip whitespace-nowrap ${active ? "border-transparent text-white shadow-sm" : "bg-surface/60"}`}
+                      style={active ? { background: catColor(c) } : undefined}>
+                      <CategoryIcon category={c} type={type} size={13} /> {c}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                <input type="text" placeholder="Note, e.g. Uber to office" value={note} aria-label="Note"
                   onChange={(e) => setNote(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && addTxn()}
-                  className="w-full px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                <div className="relative">
-                  <Calendar size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                  <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
-                    className="w-full pl-9 pr-2 py-2.5 rounded-lg border border-stone-300 text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                </div>
+                  className="field" />
+                <input type="text" placeholder="Category" value={category} list={categoryListId(type)} aria-label="Category"
+                  onChange={(e) => setCategory(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && addTxn()}
+                  className="field" />
               </div>
 
-              <button onClick={addTxn} disabled={!amount || parseFloat(amount) <= 0 || !category.trim()}
-                className="w-full py-2.5 rounded-lg bg-teal-800 text-white font-semibold text-sm flex items-center justify-center gap-1.5 hover:bg-teal-900 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1">
-                <Plus size={16} /> Add {TYPE_META[type].label.replace(/s$/, "").toLowerCase()}
-              </button>
+              {suggestion && (
+                <button onClick={() => setCategory(suggestion)}
+                  className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-brand/10 text-brand px-3 py-1.5 text-xs font-medium hover:bg-brand/20 transition-colors animate-pop-in">
+                  <Wand2 size={13} /> Looks like <span className="font-semibold">{suggestion}</span>. Tap to use it
+                </button>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="relative">
+                  <Calendar size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+                  <input type="date" value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" className="field pl-9" />
+                </div>
+                <button onClick={addTxn} disabled={!amount || parseFloat(amount) <= 0 || !category.trim()} className="btn-primary">
+                  <Plus size={16} /> Add {TYPE_META[type].label.replace(/s$/, "").toLowerCase()}
+                </button>
+              </div>
             </div>
 
             {/* Transactions */}
-            <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
-              <div className="px-5 py-3 border-b border-stone-100 text-sm font-semibold text-slate-600">
-                Transactions {txns.length > 0 && <span className="text-slate-400 font-normal">· {txns.length}</span>}
+            <div className="card overflow-hidden animate-fade-up" style={{ "--d": "260ms" }}>
+              <div className="p-5 sm:p-6 pb-3 space-y-3 border-b border-line/70">
+                <h2 className="font-display font-semibold text-ink text-lg">
+                  Transactions{" "}
+                  {txns.length > 0 && (
+                    <span className="text-faint font-normal text-sm">
+                      · {filteredTxns.length !== txns.length ? `${filteredTxns.length} of ${txns.length}` : txns.length}
+                    </span>
+                  )}
+                </h2>
+                <div className="relative">
+                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+                  <input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => e.key === "Escape" && (setQuery(""), e.currentTarget.blur())}
+                    placeholder="Search notes, categories, people…" aria-label="Search transactions"
+                    className="field pl-9 pr-10 py-2" />
+                  {!query && <kbd className="kbd absolute right-3 top-1/2 -translate-y-1/2 hidden sm:block">/</kbd>}
+                </div>
+                <div className="flex gap-2 overflow-x-auto -mx-1 px-1 pb-1">
+                  {FILTERS.map(([k, l]) => (
+                    <button key={k} onClick={() => setFilter(k)} className={`chip whitespace-nowrap ${filter === k ? "chip-active" : ""}`}>{l}</button>
+                  ))}
+                </div>
               </div>
+
               {loading ? (
-                <div className="p-8 text-center text-sm text-slate-400">Loading…</div>
+                <div className="p-5 sm:p-6 space-y-4">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div key={i} className="flex items-center gap-3">
+                      <div className="skeleton w-10 h-10" />
+                      <div className="flex-1 space-y-2"><div className="skeleton h-3 w-1/2" /><div className="skeleton h-2.5 w-1/4" /></div>
+                      <div className="skeleton h-4 w-16" />
+                    </div>
+                  ))}
+                </div>
               ) : txns.length === 0 ? (
-                <div className="p-10 text-center">
-                  <div className="text-sm text-slate-500 font-medium">Nothing logged for {monthLabel(current)}.</div>
-                  <div className="text-xs text-slate-400 mt-1">Add your first entry above to start tracking.</div>
+                <div className="p-12 text-center">
+                  <div className="w-14 h-14 mx-auto rounded-2xl bg-raised text-faint flex items-center justify-center mb-3 animate-float"><Inbox size={24} /></div>
+                  <div className="text-sm text-ink font-medium">Nothing logged for {monthLabel(current)}</div>
+                  <div className="text-xs text-muted mt-1">Add your first entry above to start tracking.</div>
+                </div>
+              ) : filteredTxns.length === 0 ? (
+                <div className="p-10 text-center text-sm text-muted">
+                  No transactions match.{" "}
+                  <button onClick={() => { setQuery(""); setFilter("all"); }} className="text-brand font-medium hover:underline">Clear filters</button>
                 </div>
               ) : (
-                <ul className="divide-y divide-stone-100">
-                  {txns.map((t) => {
-                    const meta = metaFor(t.type);
-                    const isLedger = t.type === "lent" || t.type === "borrowed";
-                    // Savings/Investment/Lent/Borrowed are edited through their own
-                    // modals (opened from the banner tiles) instead.
-                    const isInlineEditable = t.type === "income" || t.type === "expense";
-
-                    if (isInlineEditable && editingTxnId === t.id) {
-                      return (
-                        <li key={t.id} className="px-5 py-3">
-                          <div className="space-y-2">
-                            {txnEditError && (
-                              <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{txnEditError}</div>
-                            )}
-                            <div className="grid grid-cols-2 gap-2">
-                              <input type="number" inputMode="decimal" value={editTxnAmount}
-                                onChange={(e) => setEditTxnAmount(e.target.value)}
-                                className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-                              <input type="text" placeholder="Category" value={editTxnCategory} list={categoryListId(t.type)}
-                                onChange={(e) => setEditTxnCategory(e.target.value)}
-                                className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                            </div>
-                            <input type="text" placeholder="Note (optional)" value={editTxnNote}
-                              onChange={(e) => setEditTxnNote(e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                            <div className="flex gap-2 items-center">
-                              <input type="date" value={editTxnDate}
-                                onChange={(e) => setEditTxnDate(e.target.value)}
-                                className="flex-1 px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                              <button onClick={() => saveEditTxn(t.id)} disabled={savingTxnEdit} aria-label="Save"
-                                className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
-                                <Check size={14} />
-                              </button>
-                              <button onClick={cancelEditTxn} disabled={savingTxnEdit} aria-label="Cancel"
-                                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
-                                <X size={14} />
-                              </button>
-                            </div>
-                          </div>
-                        </li>
-                      );
-                    }
-
-                    return (
-                      <li key={t.id} className="flex items-center gap-3 px-5 py-3 group">
-                        <span className="w-2 h-2 rounded-full flex-shrink-0"
-                          style={{ background: isLedger ? meta.hex : catColor(t.category) }} />
-                        <div className="flex-1 min-w-0">
-                          <div className="text-sm font-medium text-slate-800 truncate">
-                            {isLedger ? t.person : t.category}
-                            {t.note && <span className="text-slate-400 font-normal"> · {t.note}</span>}
-                          </div>
-                          <div className="text-xs text-slate-400">
-                            {meta.label.replace(/s$/, "")} · {new Date(t.date).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
-                          </div>
-                        </div>
-                        <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
-                          {t.type === "income" || t.type === "borrowed" || t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
-                        </div>
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                          {isInlineEditable && (
-                            <button onClick={() => startEditTxn(t)} aria-label="Edit transaction"
-                              className="text-slate-300 hover:text-teal-600 focus:outline-none">
-                              <Pencil size={15} />
-                            </button>
-                          )}
-                          <button onClick={() => removeTxn(t.id)} aria-label="Delete transaction"
-                            className="text-slate-300 hover:text-rose-500 focus:outline-none">
-                            <Trash2 size={16} />
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          </div>
-
-          {/* Right: breakdowns */}
-          <div className="lg:col-span-2 space-y-4">
-            <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
-              <div className="text-sm font-semibold text-slate-600 mb-4">Spending by category</div>
-              {byCategory.length === 0 ? (
-                <div className="text-xs text-slate-400 py-6 text-center">No expenses yet this month.</div>
-              ) : (
-                <div className="space-y-3">
-                  {byCategory.map(({ name, total }) => (
-                    <div key={name}>
-                      <div className="flex justify-between text-xs mb-1">
-                        <span className="font-medium text-slate-600">{name}</span>
-                        <span className="text-slate-500" style={display}>{fmt(total)}</span>
+                <div className="max-h-[680px] overflow-y-auto">
+                  {groupedTxns.map((g) => (
+                    <div key={g.date}>
+                      <div className="sticky top-0 z-10 px-5 sm:px-6 py-2 text-[11px] font-semibold uppercase tracking-wider text-faint bg-surface/90 backdrop-blur">
+                        {dayLabel(g.date)}
                       </div>
-                      <div className="h-1.5 rounded-full bg-stone-100 overflow-hidden">
-                        <div className="h-full rounded-full"
-                          style={{ width: `${expense > 0 ? (total / expense) * 100 : 0}%`, background: catColor(name) }} />
-                      </div>
+                      <ul>
+                        {g.items.map((t, i) => {
+                          const meta = metaFor(t.type);
+                          const isLedger = t.type === "lent" || t.type === "borrowed";
+                          // Savings/Investment/Lent/Borrowed are edited through their own
+                          // modals (opened from the wallet cards) instead.
+                          const isInlineEditable = t.type === "income" || t.type === "expense";
+
+                          if (isInlineEditable && editingTxnId === t.id) {
+                            return (
+                              <li key={t.id} className="px-5 sm:px-6 py-3 bg-raised/50">
+                                <EditEntryForm
+                                  amount={editTxnAmount} onAmount={setEditTxnAmount}
+                                  second={editTxnCategory} onSecond={setEditTxnCategory} secondPlaceholder="Category" listId={categoryListId(t.type)}
+                                  note={editTxnNote} onNote={setEditTxnNote}
+                                  date={editTxnDate} onDate={setEditTxnDate}
+                                  onSave={() => saveEditTxn(t.id)} onCancel={cancelEditTxn}
+                                  saving={savingTxnEdit} error={txnEditError} />
+                              </li>
+                            );
+                          }
+
+                          const positive = t.type === "income" || t.type === "borrowed" || t.direction === "out";
+                          return (
+                            <li key={t.id} className="group flex items-center gap-3 px-5 sm:px-6 py-3 hover:bg-raised/60 transition-colors animate-fade-up"
+                              style={{ "--d": `${Math.min(i, 8) * 30}ms` }}>
+                              <CategoryAvatar type={t.type} category={isLedger ? null : t.category} color={isLedger ? meta.hex : catColor(t.category)} />
+                              <div className="flex-1 min-w-0">
+                                <div className="text-sm font-medium text-ink truncate">
+                                  {isLedger ? t.person : t.category}
+                                  {t.note && <span className="text-muted font-normal"> · {t.note}</span>}
+                                </div>
+                                <div className="text-xs text-faint">{meta.label.replace(/s$/, "")}</div>
+                              </div>
+                              <div className="num text-sm font-semibold whitespace-nowrap" style={{ color: meta.hex }}>
+                                {positive ? "+" : "−"}{fmt(t.amount)}
+                              </div>
+                              <div className="flex items-center gap-0.5 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                                {isInlineEditable && (
+                                  <button onClick={() => startEditTxn(t)} aria-label="Edit transaction" className="icon-btn w-8 h-8 hover:!text-brand">
+                                    <Pencil size={14} />
+                                  </button>
+                                )}
+                                <button onClick={() => removeTxn(t.id)} aria-label="Delete transaction" className="icon-btn w-8 h-8 hover:!text-rose-500">
+                                  <Trash2 size={15} />
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
                     </div>
                   ))}
                 </div>
               )}
             </div>
+          </div>
 
-            <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm">
-              <div className="text-sm font-semibold text-slate-600 mb-4">Set aside</div>
-              <AsideRow label="Savings" value={fmt(savings)} pct={income > 0 ? (savings / income) * 100 : 0} color="#0ea5e9" display={display} />
-              <AsideRow label="Investments" value={fmt(investment)} pct={income > 0 ? (investment / income) * 100 : 0} color="#8b5cf6" display={display} />
+          {/* Right: insights + charts */}
+          <div className="lg:col-span-2 space-y-4">
+            <div className="card p-5 sm:p-6 relative overflow-hidden animate-fade-up" style={{ "--d": "220ms" }}>
+              <div className="absolute -top-20 -right-20 w-48 h-48 rounded-full blur-3xl opacity-25" style={GRADIENT} />
+              <div className="relative flex items-center gap-2.5 mb-4">
+                <div className="w-8 h-8 rounded-lg flex items-center justify-center text-white shadow-glow" style={GRADIENT}><Sparkles size={16} /></div>
+                <div>
+                  <h2 className="font-display font-semibold text-ink text-lg leading-tight">Smart insights</h2>
+                  <p className="text-[11px] text-faint">Worked out from your entries, on this device</p>
+                </div>
+              </div>
+              {loading ? (
+                <div className="space-y-2.5">{[0, 1, 2].map((i) => <div key={i} className="skeleton h-16" />)}</div>
+              ) : (
+                <ul className="relative space-y-2.5">
+                  {insights.map((ins, i) => <InsightRow key={`${monthParam(current)}-${ins.title}`} {...ins} delay={`${i * 70}ms`} />)}
+                </ul>
+              )}
+            </div>
+
+            <div className="card p-5 sm:p-6 animate-fade-up" style={{ "--d": "280ms" }}>
+              <h2 className="font-display font-semibold text-ink text-lg mb-4">Spending by category</h2>
+              {byCategory.length === 0 ? (
+                <div className="text-sm text-muted py-8 text-center">No expenses yet this month.</div>
+              ) : (
+                <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row items-center gap-5">
+                  <DonutChart key={monthParam(current)}
+                    segments={byCategory.map(({ name, total }) => ({ name, value: total, color: catColor(name) }))}
+                    center={(h) => h ? (
+                      <>
+                        <div className="text-xs text-muted truncate max-w-full">{h.name}</div>
+                        <div className="num text-lg font-bold text-ink">{fmt(h.value)}</div>
+                        <div className="text-[11px] text-faint">{Math.round((h.value / expense) * 100)}%</div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="text-xs text-muted">Spent</div>
+                        <AnimatedNumber value={expense} format={fmtA} className="num text-lg font-bold text-ink" />
+                        <div className="text-[11px] text-faint">{byCategory.length} categories</div>
+                      </>
+                    )} />
+                  <ul className="flex-1 w-full space-y-3">
+                    {byCategory.slice(0, 6).map(({ name, total }) => (
+                      <li key={name}>
+                        <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                          <span className="flex items-center gap-2 font-medium text-ink min-w-0">
+                            <CategoryAvatar type="expense" category={name} color={catColor(name)} size="xs" />
+                            <span className="truncate">{name}</span>
+                          </span>
+                          <span className="num text-muted whitespace-nowrap">{fmt(total)} · {Math.round((total / expense) * 100)}%</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-raised overflow-hidden">
+                          <div className="h-full rounded-full bar-fill" style={{ width: `${(total / expense) * 100}%`, background: catColor(name) }} />
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            <div className="card p-5 sm:p-6 animate-fade-up" style={{ "--d": "340ms" }}>
+              <h2 className="font-display font-semibold text-ink text-lg mb-3">6-month trend</h2>
+              {historyLoading && history.length === 0 ? <div className="skeleton h-[190px]" /> : <TrendChart months={trendMonths} fmt={fmt} />}
+            </div>
+
+            <div className="card p-5 sm:p-6 animate-fade-up" style={{ "--d": "400ms" }}>
+              <h2 className="font-display font-semibold text-ink text-lg mb-4">Set aside this month</h2>
+              <AsideRow label="Savings" value={fmt(savings)} pct={income > 0 ? (savings / income) * 100 : 0} color="#0ea5e9" />
+              <AsideRow label="Investments" value={fmt(investment)} pct={income > 0 ? (investment / income) * 100 : 0} color="#8b5cf6" />
               {income > 0 && (
-                <div className="text-xs text-slate-400 mt-3">
-                  You put aside {Math.round(((savings + investment) / income) * 100)}% of this month's income.
+                <div className="text-xs text-muted mt-3">
+                  You put aside <span className="font-semibold text-ink">{Math.round(((savings + investment) / income) * 100)}%</span> of this month&apos;s income.
                 </div>
               )}
             </div>
           </div>
-        </div>
+        </section>
 
-        <p className="text-center text-xs text-slate-400 mt-6">
-          Your data is saved automatically and stays private to you.
-        </p>
-        <p className="text-center text-xs text-slate-400 mt-2">
-          <Link href="/privacy" className="hover:text-teal-700 hover:underline">Privacy policy</Link>
-          {" · "}
-          <Link href="/account/delete" className="hover:text-rose-600 hover:underline">Delete account</Link>
-        </p>
+        <footer className="mt-12 text-center space-y-2">
+          <p className="text-xs text-faint flex items-center justify-center gap-1.5">
+            <ShieldCheck size={13} /> Your data is saved automatically and stays private to you.
+          </p>
+          <p className="text-xs text-faint">
+            <Link href="/privacy" className="hover:text-brand hover:underline">Privacy policy</Link>
+            {" · "}
+            <Link href="/account/delete" className="hover:text-rose-500 hover:underline">Delete account</Link>
+          </p>
+          <p className="hidden sm:flex text-[11px] text-faint items-center justify-center gap-1.5">
+            <Keyboard size={12} /> <kbd className="kbd">←</kbd><kbd className="kbd">→</kbd> months · <kbd className="kbd">N</kbd> new entry · <kbd className="kbd">/</kbd> search · <kbd className="kbd">T</kbd> this month
+          </p>
+        </footer>
       </div>
 
       {bucket && (
@@ -884,7 +1229,6 @@ export default function BudgetManager() {
           onDelete={deleteBucketTxn}
           onEditTotal={isAllTimeBucket(bucket) ? editBucketTotal : undefined}
           fmt={fmt}
-          display={display}
         />
       )}
 
@@ -899,9 +1243,87 @@ export default function BudgetManager() {
           onEdit={editLedgerEntry}
           onDelete={deleteLedgerEntry}
           fmt={fmt}
-          display={display}
         />
       )}
+    </div>
+  );
+}
+
+export default function BudgetManager() {
+  return (
+    <ToastProvider>
+      <Dashboard />
+    </ToastProvider>
+  );
+}
+
+
+const GRADIENT = { backgroundImage: "linear-gradient(135deg, rgb(var(--brand)), rgb(var(--brand2)))" };
+
+// [key, label, types matched] for the transaction filter chips.
+const FILTERS = [
+  ["all", "All", null],
+  ["income", "Income", ["income"]],
+  ["expense", "Expenses", ["expense"]],
+  ["aside", "Saved & invested", ["savings", "investment"]],
+  ["other", "Lent · borrowed · lost", ["lent", "borrowed", "loss"]],
+];
+
+const CATEGORY_ICONS = {
+  Food: Utensils, Rent: Home, Transport: Car, Utilities: Zap, Shopping: ShoppingBag, Health: HeartPulse,
+  Entertainment: Clapperboard, Salary: Briefcase, Freelance: Laptop, Gift: Gift,
+  "Emergency Fund": ShieldCheck, General: PiggyBank, "Goal Fund": Target,
+  Stocks: TrendingUp, "Mutual Funds": Layers, Crypto: Bitcoin, Retirement: Landmark, "Real Estate": Building2,
+  "Investment Loss": TrendingDown, "Theft/Fraud": AlertTriangle, "Bad Debt": HandCoins, Depreciation: ArrowDownRight,
+};
+const TYPE_ICONS = {
+  income: ArrowUpRight, expense: Tag, savings: PiggyBank, investment: TrendingUp, loss: TrendingDown, lent: HandCoins, borrowed: Banknote,
+};
+
+// Totals for one month's list, used for the trend chart and month-over-month insights.
+function sumMonth(list) {
+  let income = 0, expense = 0;
+  const byCategory = {};
+  for (const t of list) {
+    if (t.type === "income") income += t.amount;
+    if (t.type === "expense") {
+      expense += t.amount;
+      byCategory[t.category] = (byCategory[t.category] || 0) + t.amount;
+    }
+  }
+  return { income, expense, byCategory };
+}
+
+// "YYYY-MM-DD" parsed as a local date (new Date("YYYY-MM-DD") is UTC, which
+// can show the previous day in western time zones).
+const parseDay = (s) => {
+  const [y, m, d] = (s || "").slice(0, 10).split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+};
+
+const fullDate = (s) => parseDay(s).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+
+function dayLabel(s) {
+  const d = parseDay(s);
+  const n = new Date();
+  const today = new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  const diff = Math.round((today - d) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+function CategoryIcon({ category, type, size = 16, className }) {
+  const Icon = (category && CATEGORY_ICONS[category]) || TYPE_ICONS[type] || Tag;
+  return <Icon size={size} className={className} />;
+}
+
+function CategoryAvatar({ type, category, color, size = "md" }) {
+  const box = { xs: "w-5 h-5 rounded-md", sm: "w-7 h-7 rounded-lg", md: "w-10 h-10 rounded-xl" }[size];
+  const icon = { xs: 11, sm: 14, md: 18 }[size];
+  return (
+    <div className={`${box} flex items-center justify-center flex-shrink-0`} style={{ background: `${color}22`, color }}>
+      <CategoryIcon category={category} type={type} size={icon} />
     </div>
   );
 }
@@ -910,45 +1332,188 @@ function Legend({ color, label, v }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       <span className="w-2 h-2 rounded-full" style={{ background: color }} />
-      {label} <span className="text-slate-400">{v}</span>
+      {label} <span className="num text-faint">{v}</span>
     </span>
   );
 }
 
-function Stat({ icon, label, value, tone, display, onClick }) {
+function Stat({ icon, label, value, tone, onClick, fmtA }) {
   const tones = {
-    emerald: "bg-emerald-50 text-emerald-700",
-    rose: "bg-rose-50 text-rose-700",
-    sky: "bg-sky-50 text-sky-700",
-    violet: "bg-violet-50 text-violet-700",
-    orange: "bg-orange-50 text-orange-700",
-    teal: "bg-teal-50 text-teal-700",
+    emerald: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+    rose: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
+    sky: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+    violet: "bg-violet-500/15 text-violet-600 dark:text-violet-400",
+    orange: "bg-orange-500/15 text-orange-600 dark:text-orange-400",
+    teal: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
   };
-  const Tag = onClick ? "button" : "div";
+  const El = onClick ? "button" : "div";
   return (
-    <Tag onClick={onClick}
-      className={`flex items-center gap-3 p-3 rounded-xl bg-stone-50 text-left w-full ${
-        onClick ? "hover:bg-stone-100 focus:outline-none focus:ring-2 focus:ring-teal-600 transition-colors" : ""
+    <El onClick={onClick}
+      className={`group flex items-center gap-3 p-3 rounded-2xl bg-raised/60 border border-transparent text-left w-full min-w-0 ${
+        onClick ? "hover:border-line hover:bg-surface hover:shadow-soft hover:-translate-y-0.5 transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/60" : ""
       }`}>
-      <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${tones[tone]}`}>{icon}</div>
+      <div className={`w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 transition-transform duration-200 group-hover:scale-110 ${tones[tone]}`}>{icon}</div>
       <div className="min-w-0">
-        <div className="text-xs text-slate-500">{label}</div>
-        <div className="text-base font-bold text-slate-800 truncate" style={display}>{value}</div>
+        <div className="text-xs text-muted">{label}</div>
+        <AnimatedNumber value={value} format={fmtA} className="num block text-base font-bold text-ink truncate" />
       </div>
-    </Tag>
+    </El>
   );
 }
 
-function AsideRow({ label, value, pct, color, display }) {
+function WalletButton({ onClick, icon, label, value }) {
+  return (
+    <button onClick={onClick}
+      className="group w-full flex items-center gap-3 rounded-2xl bg-white/10 hover:bg-white/20 px-3 py-2.5 text-left transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60 min-w-0">
+      <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 bg-white/15">{icon}</div>
+      <div className="min-w-0 flex-1">
+        <div className="text-xs text-white/70">{label}</div>
+        <div className="num font-bold truncate">{value}</div>
+      </div>
+      <ChevronRight size={16} className="text-white/50 transition-transform group-hover:translate-x-0.5 flex-shrink-0" />
+    </button>
+  );
+}
+
+function AsideRow({ label, value, pct, color }) {
   return (
     <div className="mb-3 last:mb-0">
-      <div className="flex justify-between text-xs mb-1">
-        <span className="font-medium text-slate-600">{label}</span>
-        <span className="text-slate-500" style={display}>{value}</span>
+      <div className="flex justify-between text-xs mb-1.5">
+        <span className="font-medium text-ink">{label}</span>
+        <span className="num text-muted">{value} · {Math.round(pct)}%</span>
       </div>
-      <div className="h-1.5 rounded-full bg-stone-100 overflow-hidden">
-        <div className="h-full rounded-full" style={{ width: `${Math.min(100, pct)}%`, background: color }} />
+      <div className="h-2 rounded-full bg-raised overflow-hidden">
+        <div className="h-full rounded-full bar-fill" style={{ width: `${Math.max(0, Math.min(100, pct))}%`, background: color }} />
       </div>
+    </div>
+  );
+}
+
+const INSIGHT_STYLE = {
+  bad:  { Icon: Flame,         cls: "bg-rose-500/10 text-rose-600 dark:text-rose-400",          border: "border-rose-500/20" },
+  warn: { Icon: AlertTriangle, cls: "bg-amber-500/10 text-amber-600 dark:text-amber-400",       border: "border-amber-500/20" },
+  good: { Icon: ThumbsUp,      cls: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400", border: "border-emerald-500/20" },
+  info: { Icon: Lightbulb,     cls: "bg-sky-500/10 text-sky-600 dark:text-sky-400",             border: "border-sky-500/20" },
+};
+
+function InsightRow({ tone, title, text, delay }) {
+  const { Icon, cls, border } = INSIGHT_STYLE[tone];
+  return (
+    <li className={`flex gap-3 rounded-2xl border ${border} bg-surface/60 p-3 animate-fade-up`} style={{ "--d": delay }}>
+      <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${cls}`}><Icon size={15} /></div>
+      <div className="min-w-0">
+        <div className="text-sm font-semibold text-ink">{title}</div>
+        <div className="text-xs text-muted leading-relaxed mt-0.5">{text}</div>
+      </div>
+    </li>
+  );
+}
+
+function ErrorNote({ children }) {
+  return (
+    <div className="text-xs text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">{children}</div>
+  );
+}
+
+// Compact inline edit form shared by the main list and both modals.
+// `second` is the category (income/expense/buckets) or person (lent/borrowed).
+function EditEntryForm({ amount, onAmount, second, onSecond, secondPlaceholder, listId, note, onNote, date, onDate, onSave, onCancel, saving, error }) {
+  const onKey = (e) => {
+    if (e.key === "Enter") onSave();
+    if (e.key === "Escape") onCancel();
+  };
+  return (
+    <div className="space-y-2 animate-fade-in">
+      {error && <ErrorNote>{error}</ErrorNote>}
+      <div className="grid grid-cols-2 gap-2">
+        <input type="number" inputMode="decimal" value={amount} autoFocus aria-label="Amount"
+          onChange={(e) => onAmount(e.target.value)} onKeyDown={onKey} className="field-sm num" />
+        <input type="text" placeholder={secondPlaceholder} value={second} list={listId} aria-label={secondPlaceholder}
+          onChange={(e) => onSecond(e.target.value)} onKeyDown={onKey} className="field-sm" />
+      </div>
+      <input type="text" placeholder="Note (optional)" value={note} aria-label="Note"
+        onChange={(e) => onNote(e.target.value)} onKeyDown={onKey} className="field-sm" />
+      <div className="flex gap-2 items-center">
+        <input type="date" value={date} aria-label="Date" onChange={(e) => onDate(e.target.value)} className="field-sm flex-1" />
+        <button onClick={onSave} disabled={saving} aria-label="Save"
+          className="w-8 h-8 rounded-lg flex items-center justify-center text-white shadow-glow hover:brightness-110 disabled:opacity-40" style={GRADIENT}>
+          <Check size={15} />
+        </button>
+        <button onClick={onCancel} disabled={saving} aria-label="Cancel" className="icon-btn w-8 h-8">
+          <X size={15} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Add form at the top of the bucket/ledger modals.
+function AddEntryForm({ prefix, amount, onAmount, second, onSecond, secondPlaceholder, listId, note, onNote, date, onDate, onSubmit, disabled, color, error }) {
+  const onKey = (e) => e.key === "Enter" && onSubmit();
+  return (
+    <div className="space-y-2">
+      {error && <ErrorNote>{error}</ErrorNote>}
+      <div className="grid grid-cols-2 gap-2">
+        <div className="relative">
+          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-faint num text-sm">{prefix}</span>
+          <input type="number" inputMode="decimal" placeholder="Amount" value={amount} aria-label="Amount"
+            onChange={(e) => onAmount(e.target.value)} onKeyDown={onKey} className="field num pl-7 py-2" />
+        </div>
+        <input type="text" placeholder={secondPlaceholder} value={second} list={listId} aria-label={secondPlaceholder}
+          onChange={(e) => onSecond(e.target.value)} onKeyDown={onKey} className="field py-2" />
+      </div>
+      <input type="text" placeholder="Note (optional)" value={note} aria-label="Note"
+        onChange={(e) => onNote(e.target.value)} onKeyDown={onKey} className="field py-2" />
+      <div className="flex gap-2">
+        <input type="date" value={date} aria-label="Date" onChange={(e) => onDate(e.target.value)} className="field py-2 flex-1" />
+        <button onClick={onSubmit} disabled={disabled}
+          className="inline-flex items-center gap-1.5 px-4 rounded-xl text-white text-sm font-semibold shadow-md hover:brightness-110 active:scale-[0.98] transition disabled:opacity-40 disabled:cursor-not-allowed"
+          style={{ background: color }}>
+          <Plus size={15} /> Add
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// One row in a bucket/ledger modal list.
+function EntryRow({ color, note, date, amount, onEdit, onDelete }) {
+  return (
+    <div className="flex items-center gap-3">
+      <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: color }} />
+      <div className="flex-1 min-w-0">
+        <div className="text-sm font-medium text-ink truncate">{note || <span className="text-faint italic font-normal">No note</span>}</div>
+        <div className="text-xs text-faint">{fullDate(date)}</div>
+      </div>
+      <div className="num text-sm font-semibold whitespace-nowrap" style={{ color }}>{amount}</div>
+      <div className="flex items-center gap-0.5 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+        <button onClick={onEdit} aria-label="Edit transaction" className="icon-btn w-8 h-8 hover:!text-brand"><Pencil size={14} /></button>
+        <button onClick={onDelete} aria-label="Delete transaction" className="icon-btn w-8 h-8 hover:!text-rose-500"><Trash2 size={15} /></button>
+      </div>
+    </div>
+  );
+}
+
+// Tinted modal header with an animated total.
+function ModalHeader({ color, title, children, onClose }) {
+  return (
+    <div className="relative px-5 sm:px-6 pt-5 pb-4 flex-shrink-0 overflow-hidden">
+      <div className="absolute inset-0 opacity-[0.14]" style={{ background: `linear-gradient(135deg, ${color}, transparent 75%)` }} />
+      <div className="relative flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="label">{title}</div>
+          {children}
+        </div>
+        <CloseButton onClick={onClose} />
+      </div>
+    </div>
+  );
+}
+
+function ModalLoading() {
+  return (
+    <div className="p-5 space-y-3">
+      {[0, 1, 2].map((i) => <div key={i} className="skeleton h-12" />)}
     </div>
   );
 }
@@ -961,8 +1526,9 @@ function AsideRow({ label, value, pct, color, display }) {
 // their top banner tile stay all-time instead, and additionally get an
 // "edit total" shortcut for quickly correcting the running total via an
 // Adjustment entry — total/onEditTotal are simply omitted otherwise.
-function BucketModal({ type, total, txns, loading, monthLabel, onClose, onAdd, onEdit, onDelete, onEditTotal, fmt, display }) {
+function BucketModal({ type, total, txns, loading, monthLabel, onClose, onAdd, onEdit, onDelete, onEditTotal, fmt }) {
   const meta = TYPE_META[type];
+  const toast = useToast();
   const currencyPrefix = fmt(0).replace(/[\d.,]/g, "");
   const categories = CATEGORIES[type];
 
@@ -1056,6 +1622,7 @@ function BucketModal({ type, total, txns, loading, monthLabel, onClose, onAdd, o
       setCategory(categories[0]);
       setNote("");
       setDate(isoDate(new Date()));
+      toast("Entry added");
     } catch (e) {
       setAddError(e.message || "Could not add entry");
     } finally {
@@ -1091,192 +1658,105 @@ function BucketModal({ type, total, txns, loading, monthLabel, onClose, onAdd, o
   };
 
   return (
-    <div
-      className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${meta.label} history`}
-    >
-      <div
-        className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 flex-shrink-0 gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-slate-800">{meta.label} · {monthLabel}</div>
-            {editingTotal ? (
-              <div className="flex items-center gap-2 mt-1">
-                <span className="text-slate-400" style={display}>{currencyPrefix}</span>
-                <input
-                  type="number" inputMode="decimal" autoFocus min="0"
-                  value={editValue}
-                  onChange={(e) => setEditValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") saveEditTotal();
-                    if (e.key === "Escape") cancelEditTotal();
-                  }}
-                  className="w-28 px-2 py-1 rounded-lg border border-stone-300 text-slate-800 text-lg font-bold focus:outline-none focus:ring-2 focus:ring-teal-600"
-                  style={display}
-                />
-                <button onClick={saveEditTotal} disabled={saving} aria-label="Save"
-                  className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
-                  <Check size={14} />
-                </button>
-                <button onClick={cancelEditTotal} disabled={saving} aria-label="Cancel"
-                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
-                  <X size={14} />
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(displayTotal)}</div>
-                {onEditTotal && (
-                  <button onClick={startEditTotal} aria-label="Edit total" title="Edit total"
-                    className="w-6 h-6 rounded-md flex items-center justify-center text-slate-300 hover:bg-stone-100 hover:text-slate-500 focus:outline-none focus:ring-2 focus:ring-teal-600">
-                    <Pencil size={12} />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-          <button onClick={onClose} aria-label="Close"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-600 flex-shrink-0">
-            <X size={18} />
-          </button>
-        </div>
-
-        {/* Feeds both the add and edit category inputs via list={categoryListId} —
-            lets them suggest the preset list (plus any custom ones already
-            used) while staying free-text. */}
-        <datalist id={categoryListId}>
-          {knownCategories.map((c) => <option key={c} value={c} />)}
-        </datalist>
-
-        {/* Add form */}
-        <div className="px-5 py-4 border-b border-stone-100 flex-shrink-0">
-          {addError && (
-            <div className="mb-2 text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{addError}</div>
-          )}
-          <div className="grid grid-cols-2 gap-2 mb-2">
-            <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" style={display}>{currencyPrefix}</span>
-              <input type="number" inputMode="decimal" placeholder="Amount" value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && submitAdd()}
-                className="w-full pl-7 pr-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-            </div>
-            <input type="text" placeholder="Category" value={category} list={categoryListId}
-              onChange={(e) => setCategory(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && submitAdd()}
-              className="w-full px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-          </div>
-          <input type="text" placeholder="Note (optional)" value={note}
-            onChange={(e) => setNote(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && submitAdd()}
-            className="w-full mb-2 px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-          <div className="flex gap-2">
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
-              className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-            <button onClick={submitAdd} disabled={adding || !canAdd}
-              className="px-4 py-2 rounded-lg text-white font-semibold text-sm flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1"
-              style={{ background: meta.hex }}>
-              <Plus size={15} /> Add
+    <Modal label={`${meta.label} history`} onClose={onClose}>
+      <ModalHeader color={meta.hex} title={`${meta.label} · ${monthLabel}`} onClose={onClose}>
+        {editingTotal ? (
+          <div className="flex items-center gap-2 mt-2">
+            <span className="text-faint num">{currencyPrefix}</span>
+            <input type="number" inputMode="decimal" autoFocus min="0" value={editValue} aria-label="New total"
+              onChange={(e) => setEditValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") saveEditTotal();
+                if (e.key === "Escape") cancelEditTotal();
+              }}
+              className="field-sm num w-32 text-lg font-bold" />
+            <button onClick={saveEditTotal} disabled={saving} aria-label="Save"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-white shadow-glow disabled:opacity-40" style={GRADIENT}>
+              <Check size={15} />
+            </button>
+            <button onClick={cancelEditTotal} disabled={saving} aria-label="Cancel" className="icon-btn w-8 h-8">
+              <X size={15} />
             </button>
           </div>
+        ) : (
+          <div className="flex items-center gap-2 mt-1">
+            <AnimatedNumber value={displayTotal} format={(n) => fmtSigned(Math.round(n * 100) / 100)}
+              className="num text-3xl font-bold truncate" style={{ color: meta.hex }} />
+            {onEditTotal && (
+              <button onClick={startEditTotal} aria-label="Edit total" title="Correct the total" className="icon-btn w-7 h-7">
+                <Pencil size={13} />
+              </button>
+            )}
+          </div>
+        )}
+        <div className="text-xs text-muted mt-1">
+          {txns.length} {txns.length === 1 ? "entry" : "entries"} · {groups.length} {groups.length === 1 ? "category" : "categories"}
         </div>
+      </ModalHeader>
 
-        <div className="overflow-y-auto flex-1">
-          {loading ? (
-            <div className="p-8 text-center text-sm text-slate-400">Loading…</div>
-          ) : groups.length === 0 ? (
-            <div className="p-10 text-center">
-              <div className="text-sm text-slate-500 font-medium">No {meta.label.toLowerCase()} logged yet.</div>
-            </div>
-          ) : (
-            groups.map(({ category: categoryName, entries, total: categoryTotal }) => (
-              <div key={categoryName}>
-                <div className="flex items-center justify-between px-5 py-3 sticky top-0"
-                  style={{ background: catColor(categoryName) }}>
-                  <span className="text-lg font-bold text-white truncate">{categoryName}</span>
-                  <span className="text-lg font-bold text-white flex-shrink-0" style={display}>{fmtSigned(categoryTotal)}</span>
-                </div>
-                <ul className="divide-y divide-stone-100">
-                  {entries.map((t) => (
-                    <li key={t.id} className="px-5 py-3 group">
-                      {editingId === t.id ? (
-                        <div className="space-y-2">
-                          {editError && (
-                            <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{editError}</div>
-                          )}
-                          <div className="grid grid-cols-2 gap-2">
-                            <input type="number" inputMode="decimal" value={editAmount}
-                              onChange={(e) => setEditAmount(e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-                            <input type="text" placeholder="Category" value={editCategory} list={categoryListId}
-                              onChange={(e) => setEditCategory(e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                          </div>
-                          <input type="text" placeholder="Note (optional)" value={editNote}
-                            onChange={(e) => setEditNote(e.target.value)}
-                            className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                          <div className="flex gap-2 items-center">
-                            <input type="date" value={editDate}
-                              onChange={(e) => setEditDate(e.target.value)}
-                              className="flex-1 px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                            <button onClick={() => saveEdit(t.id)} disabled={savingEdit} aria-label="Save"
-                              className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
-                              <Check size={14} />
-                            </button>
-                            <button onClick={cancelEdit} disabled={savingEdit} aria-label="Cancel"
-                              className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
-                              <X size={14} />
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-3">
-                          <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: catColor(t.category) }} />
-                          <div className="flex-1 min-w-0">
-                            <div className="text-sm font-medium text-slate-800 truncate">
-                              {t.note || <span className="text-slate-400 italic">No note</span>}
-                            </div>
-                            <div className="text-xs text-slate-400">
-                              {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
-                            </div>
-                          </div>
-                          <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>
-                            {t.direction === "out" ? "+" : "−"}{fmt(t.amount)}
-                          </div>
-                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                            <button onClick={() => startEdit(t)} aria-label="Edit transaction"
-                              className="text-slate-300 hover:text-teal-600 focus:outline-none">
-                              <Pencil size={15} />
-                            </button>
-                            <button onClick={() => onDelete(t)} aria-label="Delete transaction"
-                              className="text-slate-300 hover:text-rose-500 focus:outline-none">
-                              <Trash2 size={16} />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))
-          )}
-        </div>
+      {/* Feeds both the add and edit category inputs via list={categoryListId} —
+          lets them suggest the preset list (plus any custom ones already
+          used) while staying free-text. */}
+      <datalist id={categoryListId}>
+        {knownCategories.map((c) => <option key={c} value={c} />)}
+      </datalist>
+
+      <div className="px-5 sm:px-6 py-4 border-y border-line flex-shrink-0 bg-raised/40">
+        <AddEntryForm prefix={currencyPrefix}
+          amount={amount} onAmount={setAmount}
+          second={category} onSecond={setCategory} secondPlaceholder="Category" listId={categoryListId}
+          note={note} onNote={setNote} date={date} onDate={setDate}
+          onSubmit={submitAdd} disabled={adding || !canAdd} color={meta.hex} error={addError} />
       </div>
-    </div>
+
+      <div className="overflow-y-auto flex-1">
+        {loading ? (
+          <ModalLoading />
+        ) : groups.length === 0 ? (
+          <div className="p-10 text-center text-sm text-muted">No {meta.label.toLowerCase()} logged yet.</div>
+        ) : (
+          groups.map(({ category: categoryName, entries, total: categoryTotal }) => (
+            <div key={categoryName}>
+              <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-5 sm:px-6 py-2.5 bg-surface/95 backdrop-blur border-b border-line/60">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <CategoryAvatar type={type} category={categoryName} color={catColor(categoryName)} size="sm" />
+                  <span className="font-semibold text-ink truncate">{categoryName}</span>
+                  <span className="text-xs text-faint">{entries.length}</span>
+                </div>
+                <span className="num font-bold flex-shrink-0" style={{ color: catColor(categoryName) }}>{fmtSigned(categoryTotal)}</span>
+              </div>
+              <ul className="divide-y divide-line/60">
+                {entries.map((t) => (
+                  <li key={t.id} className="px-5 sm:px-6 py-3 group hover:bg-raised/50 transition-colors">
+                    {editingId === t.id ? (
+                      <EditEntryForm
+                        amount={editAmount} onAmount={setEditAmount}
+                        second={editCategory} onSecond={setEditCategory} secondPlaceholder="Category" listId={categoryListId}
+                        note={editNote} onNote={setEditNote} date={editDate} onDate={setEditDate}
+                        onSave={() => saveEdit(t.id)} onCancel={cancelEdit} saving={savingEdit} error={editError} />
+                    ) : (
+                      <EntryRow color={catColor(t.category)} note={t.note} date={t.date}
+                        amount={`${t.direction === "out" ? "+" : "−"}${fmt(t.amount)}`}
+                        onEdit={() => startEdit(t)} onDelete={() => onDelete(t)} />
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))
+        )}
+      </div>
+    </Modal>
   );
 }
+
 
 // All-time list for Lent or Borrowed, opened by clicking its tile in the
 // lent/borrowed banner. Same add/edit/delete-in-place flow as BucketModal,
 // just amount/person instead of amount/category.
-function LedgerModal({ type, txns, loading, monthLabel, onClose, onAdd, onEdit, onDelete, fmt, display }) {
+function LedgerModal({ type, txns, loading, monthLabel, onClose, onAdd, onEdit, onDelete, fmt }) {
   const meta = LEDGER_META[type];
+  const toast = useToast();
   const total = txns.reduce((s, t) => s + t.amount, 0);
   const currencyPrefix = fmt(0).replace(/[\d.,]/g, "");
 
@@ -1333,6 +1813,7 @@ function LedgerModal({ type, txns, loading, monthLabel, onClose, onAdd, onEdit, 
       setPerson("");
       setNote("");
       setDate(isoDate(new Date()));
+      toast("Entry added");
     } catch (e) {
       setAddError(e.message || "Could not add entry");
     } finally {
@@ -1368,146 +1849,67 @@ function LedgerModal({ type, txns, loading, monthLabel, onClose, onAdd, onEdit, 
   };
 
   return (
-    <div
-      className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${meta.label} history`}
-    >
-      <div
-        className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 flex-shrink-0">
-          <div>
-            <div className="text-sm font-semibold text-slate-800">{meta.label} · {monthLabel}</div>
-            <div className="text-lg font-bold" style={{ ...display, color: meta.hex }}>{fmt(total)}</div>
-          </div>
-          <button onClick={onClose} aria-label="Close"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none focus:ring-2 focus:ring-teal-600">
-            <X size={18} />
-          </button>
+    <Modal label={`${meta.label} history`} onClose={onClose}>
+      <ModalHeader color={meta.hex} title={`${meta.label} · ${monthLabel}`} onClose={onClose}>
+        <AnimatedNumber value={total} format={(n) => fmt(Math.round(n * 100) / 100)}
+          className="num block text-3xl font-bold mt-1 truncate" style={{ color: meta.hex }} />
+        <div className="text-xs text-muted mt-1">
+          {txns.length} {txns.length === 1 ? "entry" : "entries"} · {groups.length} {groups.length === 1 ? "person" : "people"}
         </div>
+      </ModalHeader>
 
-        {/* Feeds both the add and edit person inputs via list={personListId} —
-            lets them suggest names you've already used while staying free-text. */}
-        <datalist id={personListId}>
-          {knownPersons.map((p) => <option key={p} value={p} />)}
-        </datalist>
+      {/* Feeds both the add and edit person inputs via list={personListId} —
+          lets them suggest names you've already used while staying free-text. */}
+      <datalist id={personListId}>
+        {knownPersons.map((p) => <option key={p} value={p} />)}
+      </datalist>
 
-        {/* Add form */}
-        <div className="px-5 py-4 border-b border-stone-100 flex-shrink-0">
-          {addError && (
-            <div className="mb-2 text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{addError}</div>
-          )}
-          <div className="grid grid-cols-2 gap-2 mb-2">
-            <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" style={display}>{currencyPrefix}</span>
-              <input type="number" inputMode="decimal" placeholder="Amount" value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && submitAdd()}
-                className="w-full pl-7 pr-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-            </div>
-            <input type="text" placeholder="Person's name" value={person} list={personListId}
-              onChange={(e) => setPerson(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && submitAdd()}
-              className="w-full px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-          </div>
-          <input type="text" placeholder="Note (optional)" value={note}
-            onChange={(e) => setNote(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && submitAdd()}
-            className="w-full mb-2 px-3 py-2 rounded-lg border border-stone-300 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-          <div className="flex gap-2">
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
-              className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-            <button onClick={submitAdd} disabled={adding || !canAdd}
-              className="px-4 py-2 rounded-lg text-white font-semibold text-sm flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1"
-              style={{ background: meta.hex }}>
-              <Plus size={15} /> Add
-            </button>
-          </div>
-        </div>
-
-        <div className="overflow-y-auto flex-1">
-          {loading ? (
-            <div className="p-8 text-center text-sm text-slate-400">Loading…</div>
-          ) : groups.length === 0 ? (
-            <div className="p-10 text-center">
-              <div className="text-sm text-slate-500 font-medium">No {meta.label.toLowerCase()} logged yet.</div>
-            </div>
-          ) : (
-            groups.map(({ person: personName, entries, total: personTotal }) => (
-              <div key={personName}>
-                <div className={`flex items-center justify-between px-5 py-3 sticky top-0 ${type === "lent" ? "bg-amber-900" : "bg-cyan-900"}`}>
-                  <span className="text-lg font-bold text-white truncate">{personName}</span>
-                  <span className="text-lg font-bold text-white flex-shrink-0" style={display}>{fmt(personTotal)}</span>
-                </div>
-                <ul className="divide-y divide-stone-100">
-                  {entries.map((t) => (
-                    <li key={t.id} className="px-5 py-3 group">
-                      {editingId === t.id ? (
-                        <div className="space-y-2">
-                          {editError && (
-                            <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{editError}</div>
-                          )}
-                          <div className="grid grid-cols-2 gap-2">
-                            <input type="number" inputMode="decimal" value={editAmount}
-                              onChange={(e) => setEditAmount(e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" style={display} />
-                            <input type="text" placeholder="Person's name" value={editPerson} list={personListId}
-                              onChange={(e) => setEditPerson(e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                          </div>
-                          <input type="text" placeholder="Note (optional)" value={editNote}
-                            onChange={(e) => setEditNote(e.target.value)}
-                            className="w-full px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                          <div className="flex gap-2 items-center">
-                            <input type="date" value={editDate}
-                              onChange={(e) => setEditDate(e.target.value)}
-                              className="flex-1 px-2 py-1.5 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600" />
-                            <button onClick={() => saveEdit(t.id)} disabled={savingEdit} aria-label="Save"
-                              className="w-7 h-7 rounded-lg flex items-center justify-center bg-teal-800 text-white hover:bg-teal-900 disabled:opacity-40 focus:outline-none focus:ring-2 focus:ring-teal-600">
-                              <Check size={14} />
-                            </button>
-                            <button onClick={cancelEdit} disabled={savingEdit} aria-label="Cancel"
-                              className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-stone-100 hover:text-slate-600 focus:outline-none">
-                              <X size={14} />
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-3">
-                          <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: meta.hex }} />
-                          <div className="flex-1 min-w-0">
-                            <div className="text-sm font-medium text-slate-800 truncate">
-                              {t.note || <span className="text-slate-400 italic">No note</span>}
-                            </div>
-                            <div className="text-xs text-slate-400">
-                              {new Date(t.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
-                            </div>
-                          </div>
-                          <div className="text-sm font-semibold" style={{ ...display, color: meta.hex }}>{fmt(t.amount)}</div>
-                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                            <button onClick={() => startEdit(t)} aria-label="Edit transaction"
-                              className="text-slate-300 hover:text-teal-600 focus:outline-none">
-                              <Pencil size={15} />
-                            </button>
-                            <button onClick={() => onDelete(type, t.id)} aria-label="Delete transaction"
-                              className="text-slate-300 hover:text-rose-500 focus:outline-none">
-                              <Trash2 size={16} />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))
-          )}
-        </div>
+      <div className="px-5 sm:px-6 py-4 border-y border-line flex-shrink-0 bg-raised/40">
+        <AddEntryForm prefix={currencyPrefix}
+          amount={amount} onAmount={setAmount}
+          second={person} onSecond={setPerson} secondPlaceholder="Person's name" listId={personListId}
+          note={note} onNote={setNote} date={date} onDate={setDate}
+          onSubmit={submitAdd} disabled={adding || !canAdd} color={meta.hex} error={addError} />
       </div>
-    </div>
+
+      <div className="overflow-y-auto flex-1">
+        {loading ? (
+          <ModalLoading />
+        ) : groups.length === 0 ? (
+          <div className="p-10 text-center text-sm text-muted">No {meta.label.toLowerCase()} logged yet.</div>
+        ) : (
+          groups.map(({ person: personName, entries, total: personTotal }) => (
+            <div key={personName}>
+              <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-5 sm:px-6 py-2.5 bg-surface/95 backdrop-blur border-b border-line/60">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-white flex-shrink-0" style={{ background: meta.hex }}>
+                    {personName.charAt(0).toUpperCase()}
+                  </div>
+                  <span className="font-semibold text-ink truncate">{personName}</span>
+                  <span className="text-xs text-faint">{entries.length}</span>
+                </div>
+                <span className="num font-bold flex-shrink-0" style={{ color: meta.hex }}>{fmt(personTotal)}</span>
+              </div>
+              <ul className="divide-y divide-line/60">
+                {entries.map((t) => (
+                  <li key={t.id} className="px-5 sm:px-6 py-3 group hover:bg-raised/50 transition-colors">
+                    {editingId === t.id ? (
+                      <EditEntryForm
+                        amount={editAmount} onAmount={setEditAmount}
+                        second={editPerson} onSecond={setEditPerson} secondPlaceholder="Person's name" listId={personListId}
+                        note={editNote} onNote={setEditNote} date={editDate} onDate={setEditDate}
+                        onSave={() => saveEdit(t.id)} onCancel={cancelEdit} saving={savingEdit} error={editError} />
+                    ) : (
+                      <EntryRow color={meta.hex} note={t.note} date={t.date} amount={fmt(t.amount)}
+                        onEdit={() => startEdit(t)} onDelete={() => onDelete(type, t.id)} />
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))
+        )}
+      </div>
+    </Modal>
   );
 }

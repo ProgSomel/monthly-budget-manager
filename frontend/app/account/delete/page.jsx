@@ -5,7 +5,8 @@
 // first, then deletes).
 import { useState } from "react";
 import Link from "next/link";
-import { Wallet } from "lucide-react";
+import { AlertTriangle, Loader2 } from "lucide-react";
+import { Aurora, Logo, ThemeToggle } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
 import { clearToken } from "@/lib/auth-storage";
@@ -19,9 +20,7 @@ export default function DeleteAccountPage() {
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
 
-  const display = { fontFamily: "var(--font-space-grotesk), system-ui, sans-serif" };
-  const input =
-    "w-full mb-3 px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-600";
+  const input = "field mb-3 focus:!ring-rose-500/60";
 
   const onSubmit = async (e) => {
     e.preventDefault();
@@ -44,68 +43,66 @@ export default function DeleteAccountPage() {
   };
 
   return (
-    <div className="min-h-screen bg-stone-100 flex items-center justify-center px-4 py-10" style={{ fontFamily: "var(--font-inter), system-ui, sans-serif" }}>
-      <div className="w-full max-w-sm">
-        <div className="flex items-center justify-center gap-2.5 mb-6">
-          <div className="w-9 h-9 rounded-lg bg-teal-800 flex items-center justify-center">
-            <Wallet size={18} className="text-teal-50" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-800 tracking-tight" style={display}>Budget Manager</h1>
-        </div>
+    <div className="relative min-h-screen flex items-center justify-center px-4 py-10 font-sans">
+      <Aurora />
+      <div className="absolute top-4 right-4 z-20"><ThemeToggle /></div>
+      <div className="relative z-10 w-full max-w-md">
+        <div className="flex justify-center mb-8 animate-fade-up"><Logo size="lg" /></div>
 
-        <div className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-800 mb-2" style={display}>Delete account</h2>
+        <div className="card p-6 sm:p-8 animate-pop-in">
+          <div className="w-11 h-11 rounded-3xl bg-rose-500/15 text-rose-500 flex items-center justify-center mb-4"><AlertTriangle size={20} /></div>
+          <h2 className="font-display text-2xl font-bold text-ink mb-2">Delete account</h2>
 
           {done ? (
             <>
-              <p className="text-sm text-slate-600 mb-5">
+              <p className="text-sm text-muted mb-5">
                 Your account and all of its data have been permanently deleted.
               </p>
-              <Link href="/register" className="block text-center w-full py-2.5 rounded-lg bg-teal-800 text-white font-semibold text-sm hover:bg-teal-900">
+              <Link href="/register" className="btn-primary w-full">
                 Done
               </Link>
             </>
           ) : loading ? (
-            <div className="text-sm text-slate-400">Loading…</div>
+            <div className="text-sm text-faint">Loading…</div>
           ) : (
             <form onSubmit={onSubmit}>
-              <p className="text-sm text-slate-600 mb-4">
+              <p className="text-sm text-muted mb-4">
                 This permanently deletes your account and every entry you've recorded (income,
                 expenses, savings, investments, losses, lent/borrowed, settings). It can't be undone.
               </p>
 
               {error && (
-                <div className="mb-4 text-sm text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{error}</div>
+                <div className="mb-4 text-sm text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2 animate-pop-in">{error}</div>
               )}
 
               {user ? (
-                <p className="text-xs text-slate-500 mb-3">
-                  Signed in as <span className="font-medium text-slate-700">{user.email}</span>
+                <p className="text-xs text-muted mb-3">
+                  Signed in as <span className="font-medium text-ink">{user.email}</span>
                 </p>
               ) : (
                 <>
-                  <label className="block text-xs font-medium text-slate-500 mb-1">Email</label>
+                  <label className="block text-xs font-medium text-muted mb-1.5">Email</label>
                   <input type="email" required autoComplete="email" value={email}
                     onChange={(e) => setEmail(e.target.value)} className={input} />
                 </>
               )}
 
-              <label className="block text-xs font-medium text-slate-500 mb-1">Password</label>
+              <label className="block text-xs font-medium text-muted mb-1.5">Password</label>
               <input type="password" required autoComplete="current-password" value={password}
                 onChange={(e) => setPassword(e.target.value)} className={input} />
 
-              <label className="flex items-start gap-2 text-sm text-slate-600 mb-5 mt-1">
-                <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5" />
+              <label className="flex items-start gap-2 text-sm text-muted mb-5 mt-1">
+                <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5 w-4 h-4 accent-rose-600" />
                 I understand this is permanent.
               </label>
 
               <button type="submit" disabled={submitting || !confirmed}
-                className="w-full py-2.5 rounded-lg bg-rose-600 text-white font-semibold text-sm hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-rose-600 focus:ring-offset-1">
-                {submitting ? "Deleting…" : "Permanently delete my account"}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl text-white font-semibold text-sm shadow-lg shadow-rose-500/25 bg-gradient-to-r from-rose-600 to-rose-500 hover:brightness-110 active:scale-[0.98] transition disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas">
+                {submitting ? <><Loader2 size={16} className="animate-spin" /> Deleting…</> : "Permanently delete my account"}
               </button>
 
-              <p className="text-center text-xs text-slate-400 mt-4">
-                <Link href={user ? "/" : "/login"} className="text-teal-700 font-medium hover:underline">Cancel</Link>
+              <p className="text-center text-xs text-faint mt-4">
+                <Link href={user ? "/" : "/login"} className="text-brand font-medium hover:underline">Cancel</Link>
               </p>
             </form>
           )}

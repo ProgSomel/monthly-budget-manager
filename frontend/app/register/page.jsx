@@ -3,8 +3,10 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Wallet } from "lucide-react";
+import { Mail, ArrowRight, Loader2, Check } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
+import AuthShell, { AuthError } from "@/components/AuthShell";
+import PasswordField, { StrengthMeter } from "@/components/PasswordField";
 
 export default function RegisterPage() {
   const { user, loading, register } = useAuth();
@@ -18,8 +20,6 @@ export default function RegisterPage() {
   useEffect(() => {
     if (!loading && user) router.replace("/");
   }, [loading, user, router]);
-
-  const display = { fontFamily: "var(--font-space-grotesk), system-ui, sans-serif" };
 
   const onSubmit = async (e) => {
     e.preventDefault();
@@ -43,71 +43,48 @@ export default function RegisterPage() {
     }
   };
 
+  const matches = confirmPassword && password === confirmPassword;
+
   return (
-    <div className="min-h-screen bg-stone-100 flex items-center justify-center px-4" style={{ fontFamily: "var(--font-inter), system-ui, sans-serif" }}>
-      <div className="w-full max-w-sm">
-        <div className="flex items-center justify-center gap-2.5 mb-6">
-          <div className="w-9 h-9 rounded-lg bg-teal-800 flex items-center justify-center">
-            <Wallet size={18} className="text-teal-50" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-800 tracking-tight" style={display}>Budget Manager</h1>
+    <AuthShell title="Create your account" subtitle="Free, private, and ready in seconds.">
+      <form onSubmit={onSubmit}>
+        {error && <AuthError>{error}</AuthError>}
+
+        <label htmlFor="email" className="block text-xs font-medium text-muted mb-1.5">Email</label>
+        <div className="relative mb-4">
+          <Mail size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+          <input id="email" type="email" required autoComplete="email" placeholder="you@example.com" value={email}
+            onChange={(e) => setEmail(e.target.value)} className="field pl-9" />
         </div>
 
-        <form onSubmit={onSubmit} className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-800 mb-4" style={display}>Create an account</h2>
+        <div className="mb-4">
+          <PasswordField id="password" label="Password" value={password} onChange={setPassword} autoComplete="new-password" />
+          <StrengthMeter password={password} />
+        </div>
 
-          {error && (
-            <div className="mb-4 text-sm text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">
-              {error}
+        <div className="mb-6">
+          <PasswordField id="confirm" label="Confirm password" value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" />
+          {matches && (
+            <div className="flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 mt-1.5 animate-fade-in">
+              <Check size={12} /> Passwords match
             </div>
           )}
+        </div>
 
-          <label className="block text-xs font-medium text-slate-500 mb-1">Email</label>
-          <input
-            type="email"
-            required
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full mb-3 px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
-          />
+        <button type="submit" disabled={submitting} className="btn-primary w-full py-3 group">
+          {submitting ? <><Loader2 size={16} className="animate-spin" /> Creating account…</> : (
+            <>Create account <ArrowRight size={16} className="transition-transform group-hover:translate-x-0.5" /></>
+          )}
+        </button>
 
-          <label className="block text-xs font-medium text-slate-500 mb-1">Password</label>
-          <input
-            type="password"
-            required
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full mb-3 px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
-          />
-
-          <label className="block text-xs font-medium text-slate-500 mb-1">Confirm password</label>
-          <input
-            type="password"
-            required
-            autoComplete="new-password"
-            value={confirmPassword}
-            onChange={(e) => setConfirmPassword(e.target.value)}
-            className="w-full mb-5 px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
-          />
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-2.5 rounded-lg bg-teal-800 text-white font-semibold text-sm hover:bg-teal-900 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1"
-          >
-            {submitting ? "Creating account…" : "Create account"}
-          </button>
-
-          <p className="text-center text-xs text-slate-400 mt-4">
-            Already have an account?{" "}
-            <Link href="/login" className="text-teal-700 font-medium hover:underline">
-              Log in
-            </Link>
-          </p>
-        </form>
-      </div>
-    </div>
+        <p className="text-center text-xs text-faint mt-4">
+          By signing up you agree to our <Link href="/privacy" className="hover:text-brand underline">privacy policy</Link>.
+        </p>
+        <p className="text-center text-sm text-muted mt-4">
+          Already have an account?{" "}
+          <Link href="/login" className="font-semibold text-brand hover:underline">Log in</Link>
+        </p>
+      </form>
+    </AuthShell>
   );
 }

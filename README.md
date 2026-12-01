@@ -69,6 +69,8 @@ All routes except `/api/health` and `/api/auth/*` require
 | DELETE | `/api/auth/me`                       | `{ password }`                                     | Permanently delete the account and all its data (204) |
 | GET    | `/api/settings/currency`             | –                                                   | Get saved currency code                             |
 | PUT    | `/api/settings/currency`             | `{ currency }`                                     | Save currency code                                  |
+| GET    | `/api/settings/budget`               | –                                                   | Get monthly spending budget (`0` = none)            |
+| PUT    | `/api/settings/budget`               | `{ budget }`                                       | Save monthly spending budget (non-negative number)  |
 | GET    | `/api/transactions?month=YYYY-MM`    | –                                                   | List transactions for a month                       |
 | GET    | `/api/transactions/by-type/:type`    | –                                                   | All-time list of one type (used by the bucket and ledger modals) |
 | POST   | `/api/transactions`                  | `{ month, type, amount, category \| person, note, date }` | Create a transaction, returns the saved doc (`id`)   |

@@ -3,8 +3,10 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Wallet } from "lucide-react";
+import { Mail, ArrowRight, Loader2 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
+import AuthShell, { AuthError } from "@/components/AuthShell";
+import PasswordField from "@/components/PasswordField";
 
 export default function LoginPage() {
   const { user, loading, login } = useAuth();
@@ -17,8 +19,6 @@ export default function LoginPage() {
   useEffect(() => {
     if (!loading && user) router.replace("/");
   }, [loading, user, router]);
-
-  const display = { fontFamily: "var(--font-space-grotesk), system-ui, sans-serif" };
 
   const onSubmit = async (e) => {
     e.preventDefault();
@@ -35,60 +35,31 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-stone-100 flex items-center justify-center px-4" style={{ fontFamily: "var(--font-inter), system-ui, sans-serif" }}>
-      <div className="w-full max-w-sm">
-        <div className="flex items-center justify-center gap-2.5 mb-6">
-          <div className="w-9 h-9 rounded-lg bg-teal-800 flex items-center justify-center">
-            <Wallet size={18} className="text-teal-50" />
-          </div>
-          <h1 className="text-xl font-bold text-slate-800 tracking-tight" style={display}>Budget Manager</h1>
+    <AuthShell title="Welcome back" subtitle="Log in to pick up where you left off.">
+      <form onSubmit={onSubmit}>
+        {error && <AuthError>{error}</AuthError>}
+
+        <label htmlFor="email" className="block text-xs font-medium text-muted mb-1.5">Email</label>
+        <div className="relative mb-4">
+          <Mail size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+          <input id="email" type="email" required autoComplete="email" placeholder="you@example.com" value={email}
+            onChange={(e) => setEmail(e.target.value)} className="field pl-9" />
         </div>
 
-        <form onSubmit={onSubmit} className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-800 mb-4" style={display}>Log in</h2>
+        <PasswordField id="password" label="Password" value={password} onChange={setPassword}
+          autoComplete="current-password" className="mb-6" />
 
-          {error && (
-            <div className="mb-4 text-sm text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">
-              {error}
-            </div>
+        <button type="submit" disabled={submitting} className="btn-primary w-full py-3 group">
+          {submitting ? <><Loader2 size={16} className="animate-spin" /> Logging in…</> : (
+            <>Log in <ArrowRight size={16} className="transition-transform group-hover:translate-x-0.5" /></>
           )}
+        </button>
 
-          <label className="block text-xs font-medium text-slate-500 mb-1">Email</label>
-          <input
-            type="email"
-            required
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full mb-3 px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
-          />
-
-          <label className="block text-xs font-medium text-slate-500 mb-1">Password</label>
-          <input
-            type="password"
-            required
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full mb-5 px-3 py-2.5 rounded-lg border border-stone-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
-          />
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-2.5 rounded-lg bg-teal-800 text-white font-semibold text-sm hover:bg-teal-900 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-1"
-          >
-            {submitting ? "Logging in…" : "Log in"}
-          </button>
-
-          <p className="text-center text-xs text-slate-400 mt-4">
-            No account?{" "}
-            <Link href="/register" className="text-teal-700 font-medium hover:underline">
-              Register
-            </Link>
-          </p>
-        </form>
-      </div>
-    </div>
+        <p className="text-center text-sm text-muted mt-6">
+          New here?{" "}
+          <Link href="/register" className="font-semibold text-brand hover:underline">Create an account</Link>
+        </p>
+      </form>
+    </AuthShell>
   );
 }

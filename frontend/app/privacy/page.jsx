@@ -1,18 +1,21 @@
 import Link from "next/link";
+import { Aurora, Logo } from "@/components/ui";
 
 export const metadata = { title: "Privacy Policy — Budget Manager" };
 
 const UPDATED = "December 1, 2026";
 
 export default function PrivacyPage() {
-  const h2 = "text-base font-semibold text-slate-800 mt-6 mb-2";
+  const h2 = "font-display text-lg font-semibold text-ink mt-8 mb-2";
   return (
-    <div className="min-h-screen bg-stone-100 px-4 py-10" style={{ fontFamily: "var(--font-inter), system-ui, sans-serif" }}>
-      <article className="max-w-2xl mx-auto bg-white rounded-2xl border border-stone-200 p-6 sm:p-8 shadow-sm text-sm text-slate-600 leading-relaxed">
-        <h1 className="text-xl font-bold text-slate-800 mb-1" style={{ fontFamily: "var(--font-space-grotesk), system-ui, sans-serif" }}>
+    <div className="relative min-h-screen px-4 py-10 font-sans">
+      <Aurora />
+      <div className="relative z-10 max-w-2xl mx-auto mb-6 animate-fade-up"><Link href="/" aria-label="Budget Manager home" className="inline-block"><Logo /></Link></div>
+      <article className="relative z-10 max-w-2xl mx-auto card p-6 sm:p-10 animate-fade-up text-sm text-muted leading-relaxed">
+        <h1 className="font-display text-3xl font-bold text-ink mb-1">
           Privacy Policy
         </h1>
-        <p className="text-xs text-slate-400 mb-4">Last updated {UPDATED}</p>
+        <p className="text-xs text-faint mb-4">Last updated {UPDATED}</p>
 
         <p>
           This policy covers Budget Manager, available on the web and as an
@@ -21,8 +24,8 @@ export default function PrivacyPage() {
 
         <h2 className={h2}>What we collect</h2>
         <ul className="list-disc pl-5 space-y-1">
-          <li><strong>Account details:</strong> your email address and a hashed (bcrypt) version of your password. Your plain password is never stored.</li>
-          <li><strong>Budget entries you add:</strong> amounts, categories, people you list under lent/borrowed, notes, dates, and your currency setting.</li>
+          <li><strong className="text-ink">Account details:</strong> your email address and a hashed (bcrypt) version of your password. Your plain password is never stored.</li>
+          <li><strong className="text-ink">Budget entries you add:</strong> amounts, categories, people you list under lent/borrowed, notes, dates, and your currency setting.</li>
         </ul>
         <p className="mt-2">
           We don&apos;t collect location, contacts, device identifiers or advertising IDs. There are no ads, analytics or tracking SDKs.
@@ -45,7 +48,7 @@ export default function PrivacyPage() {
         <p>
           Your data is kept until you delete your account. You can permanently delete your account and
           all associated data at any time, in the app or on the web at{" "}
-          <Link href="/account/delete" className="text-teal-700 font-medium hover:underline">the account deletion page</Link>.
+          <Link href="/account/delete" className="text-brand font-medium hover:underline">the account deletion page</Link>.
           Deletion takes effect immediately and can&apos;t be undone.
         </p>
 
@@ -59,7 +62,7 @@ export default function PrivacyPage() {
         </p>
 
         <p className="mt-8">
-          <Link href="/" className="text-teal-700 font-medium hover:underline">← Back to Budget Manager</Link>
+          <Link href="/" className="text-brand font-medium hover:underline">← Back to Budget Manager</Link>
         </p>
       </article>
     </div>

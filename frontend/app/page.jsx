@@ -15,8 +15,10 @@ export default function Page() {
 
   if (loading || !user) {
     return (
-      <div className="min-h-screen bg-stone-100 flex items-center justify-center">
-        <div className="text-sm text-slate-400">Loading…</div>
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4">
+        <div className="w-12 h-12 rounded-2xl animate-pulse shadow-glow"
+          style={{ backgroundImage: "linear-gradient(135deg, rgb(var(--brand)), rgb(var(--brand2)))" }} />
+        <div className="text-sm text-faint">Loading your budget…</div>
       </div>
     );
   }

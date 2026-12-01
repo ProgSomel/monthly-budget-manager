@@ -34,6 +34,10 @@ export const api = {
   setCurrency: (currency) =>
     request("/api/settings/currency", { method: "PUT", body: JSON.stringify({ currency }) }),
 
+  getBudget: () => request("/api/settings/budget"),
+  setBudget: (budget) =>
+    request("/api/settings/budget", { method: "PUT", body: JSON.stringify({ budget }) }),
+
   getTransactions: (month) => request(`/api/transactions?month=${encodeURIComponent(month)}`),
   getTransactionsByType: (type) => request(`/api/transactions/by-type/${type}`),
   createTransaction: (txn) =>
