@@ -47,7 +47,13 @@ export default function LoginPage() {
         </div>
 
         <PasswordField id="password" label="Password" value={password} onChange={setPassword}
-          autoComplete="current-password" className="mb-6" />
+          autoComplete="current-password" className="mb-2" />
+        <div className="flex justify-end mb-5">
+          <Link href={`/forgot-password${email ? `?email=${encodeURIComponent(email)}` : ""}`}
+            className="text-xs font-medium text-brand hover:underline">
+            Forgot password?
+          </Link>
+        </div>
 
         <button type="submit" disabled={submitting} className="btn-primary w-full py-3 group">
           {submitting ? <><Loader2 size={16} className="animate-spin" /> Logging in…</> : (

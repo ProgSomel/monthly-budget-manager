@@ -51,13 +51,20 @@ export function AuthProvider({ children }) {
     setUser(newUser);
   }, []);
 
+  // Sets a new password with the emailed code, then signs the user in.
+  const resetPassword = useCallback(async (email, code, password) => {
+    const { token, user: u } = await api.resetPassword(email, code, password);
+    setToken(token);
+    setUser(u);
+  }, []);
+
   const logout = useCallback(() => {
     clearToken();
     setUser(null);
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, register, resetPassword, logout }}>
       {children}
     </AuthContext.Provider>
   );

@@ -27,6 +27,10 @@ export const api = {
   login: (email, password) =>
     request("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   me: () => request("/api/auth/me"),
+  forgotPassword: (email) =>
+    request("/api/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) }),
+  resetPassword: (email, code, password) =>
+    request("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ email, code, password }) }),
   deleteAccount: (password) =>
     request("/api/auth/me", { method: "DELETE", body: JSON.stringify({ password }) }),
 
@@ -50,4 +54,68 @@ export const api = {
 
   getAsideTotals: (excludeMonth) =>
     request(`/api/aside-totals?exclude=${encodeURIComponent(excludeMonth)}`),
+
+  // Savings goals
+  getGoals: () => request("/api/goals"),
+  createGoal: (goal) => request("/api/goals", { method: "POST", body: JSON.stringify(goal) }),
+  updateGoal: (id, fields) => request(`/api/goals/${id}`, { method: "PUT", body: JSON.stringify(fields) }),
+  deleteGoal: (id) => request(`/api/goals/${id}`, { method: "DELETE" }),
+  contributeGoal: (id, body) =>
+    request(`/api/goals/${id}/contribute`, { method: "POST", body: JSON.stringify(body) }),
+
+  // Recurring bills / income
+  getRecurring: (month) => request(`/api/recurring?month=${encodeURIComponent(month)}`),
+  createRecurring: (rule) => request("/api/recurring", { method: "POST", body: JSON.stringify(rule) }),
+  deleteRecurring: (id) => request(`/api/recurring/${id}`, { method: "DELETE" }),
+  postRecurring: (id, month, amount) =>
+    request(`/api/recurring/${id}/post`, { method: "POST", body: JSON.stringify({ month, amount }) }),
+  skipRecurring: (id, month) =>
+    request(`/api/recurring/${id}/skip`, { method: "POST", body: JSON.stringify({ month }) }),
+
+  // AI (Claude, server-side)
+  aiStatus: () => request("/api/ai/status"),
+  aiParse: (body) => request("/api/ai/parse", { method: "POST", body: JSON.stringify(body) }),
 };
+
+/**
+ * Streams a Budget Copilot reply (server-sent events).
+ * Calls onDelta(text) for each chunk; resolves when the reply is complete.
+ */
+export async function streamChat({ messages, month, onDelta, signal }) {
+  const token = getToken();
+  const res = await fetch(`${API_BASE}/api/ai/chat`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ messages, month }),
+    signal,
+  });
+  if (!res.ok) {
+    if (res.status === 401) clearToken();
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `Request failed: ${res.status}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf("\n\n")) !== -1) {
+      const raw = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      const event = /^event: (.*)$/m.exec(raw)?.[1];
+      const data = /^data: (.*)$/m.exec(raw)?.[1];
+      if (!event || data === undefined) continue;
+      const payload = JSON.parse(data);
+      if (event === "delta") onDelta(payload.text);
+      else if (event === "error") throw new Error(payload.error);
+      else if (event === "done") return;
+    }
+  }
+}

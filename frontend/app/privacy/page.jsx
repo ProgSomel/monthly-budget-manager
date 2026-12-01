@@ -24,8 +24,8 @@ export default function PrivacyPage() {
 
         <h2 className={h2}>What we collect</h2>
         <ul className="list-disc pl-5 space-y-1">
-          <li><strong className="text-ink">Account details:</strong> your email address and a hashed (bcrypt) version of your password. Your plain password is never stored.</li>
-          <li><strong className="text-ink">Budget entries you add:</strong> amounts, categories, people you list under lent/borrowed, notes, dates, and your currency setting.</li>
+          <li><strong className="text-ink">Account details:</strong> your email address and a hashed (bcrypt) version of your password. Your plain password is never stored. If you reset your password, we email a one-time code to that address; only a hash of the code is kept, and only until it is used or expires.</li>
+          <li><strong className="text-ink">Budget entries you add:</strong> amounts, categories, people you list under lent/borrowed, notes, dates, your currency setting, monthly budget, savings goals and recurring items.</li>
         </ul>
         <p className="mt-2">
           We don&apos;t collect location, contacts, device identifiers or advertising IDs. There are no ads, analytics or tracking SDKs.
@@ -35,6 +35,16 @@ export default function PrivacyPage() {
         <p>
           Your data is used only to provide the service: to sign you in and to show your budget back to you.
           It is never sold, shared with advertisers, or used for any other purpose.
+        </p>
+
+        <h2 className={h2}>AI features</h2>
+        <p>
+          The optional AI features (Add with AI, receipt scanning and Budget Copilot) are powered by Claude, a model
+          made by Anthropic. They only run when you use them. When you do, what you typed or the receipt photo you
+          chose is sent to Anthropic to be processed. For Budget Copilot, a summary of your recent entries, budget,
+          goals and recurring items is sent too, so it can answer about your own numbers. Anthropic processes this
+          data to return the answer and does not use it to train its models. If you don&apos;t use these features,
+          nothing is sent.
         </p>
 
         <h2 className={h2}>Storage and security</h2>

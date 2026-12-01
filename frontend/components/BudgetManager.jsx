@@ -6,7 +6,7 @@ import {
   ArrowUpRight, ArrowDownRight, PiggyBank, TrendingUp, TrendingDown, Calendar, HandCoins, Banknote,
   Layers, Sparkles, Search, Download, Target, Utensils, Home, Car, Zap, ShoppingBag, HeartPulse,
   Clapperboard, Briefcase, Laptop, Gift, Tag, Wand2, AlertTriangle, ThumbsUp, Lightbulb, Flame,
-  CalendarDays, Keyboard, ShieldCheck, Inbox, Bitcoin, Building2, Landmark,
+  CalendarDays, Keyboard, ShieldCheck, Inbox, Bitcoin, Building2, Landmark, Bot,
 } from "lucide-react";
 import Link from "next/link";
 import { api } from "@/lib/api";
@@ -14,6 +14,8 @@ import { useAuth } from "@/lib/AuthContext";
 import { computeInsights, suggestCategory } from "@/lib/insights";
 import { Aurora, Logo, AnimatedNumber, ThemeToggle, Modal, CloseButton, ProgressRing, ToastProvider, useToast } from "./ui";
 import { DonutChart, TrendChart } from "./charts";
+import { AiQuickAdd, CopilotDrawer, useAiStatus } from "./ai";
+import { GoalsCard, RecurringCard } from "./planning";
 
 
 const CATEGORIES = {
@@ -446,6 +448,25 @@ function Dashboard() {
     }
   };
 
+  // Entries created outside the forms above (AI quick add, goals, recurring
+  // bills): put each one wherever it belongs so every total stays in sync.
+  const ingestCreated = (list) => {
+    const viewed = monthParam(currentRef.current);
+    const byDate = (a, b) => b.date.localeCompare(a.date);
+    const here = list.filter((t) => t.month === viewed);
+    if (here.length) setTxns((l) => [...here, ...l].sort(byDate));
+    for (const t of list) {
+      if (t.type === "lent") setLentTxns((l) => [t, ...l].sort(byDate));
+      if (t.type === "borrowed") setBorrowedTxns((l) => [t, ...l].sort(byDate));
+      if (t.month !== viewed && ASIDE_TYPES.has(t.type)) {
+        const signed = t.direction === "out" ? -t.amount : t.amount;
+        setOtherAside((prev) => ({ ...prev, [t.type]: prev[t.type] + signed }));
+      }
+    }
+    const elsewhere = list.length - here.length;
+    if (elsewhere > 0) toast({ tone: "info", message: `${elsewhere} entr${elsewhere === 1 ? "y was" : "ies were"} saved to another month` });
+  };
+
   const editLedgerEntry = async (type, id, fields) => {
     const updated = await api.updateTransaction(id, fields);
     setLedgerList(type)((list) =>
@@ -679,10 +700,15 @@ function Dashboard() {
   const amountRef = useRef(null);
   const searchRef = useRef(null);
 
+  const aiEnabled = useAiStatus();
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotPrompt, setCopilotPrompt] = useState("");
+  const askCopilot = (prompt = "") => { setCopilotPrompt(prompt); setCopilotOpen(true); };
+
   // Keyboard shortcuts (ignored while typing or when a modal is open).
   useEffect(() => {
     const onKey = (e) => {
-      if (bucket || ledger || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (bucket || ledger || copilotOpen || e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key === "ArrowLeft") shiftMonth(-1);
@@ -690,10 +716,11 @@ function Dashboard() {
       else if (e.key === "n" || e.key === "N") { e.preventDefault(); amountRef.current?.focus(); }
       else if (e.key === "/") { e.preventDefault(); searchRef.current?.focus(); }
       else if (e.key === "t" || e.key === "T") goToday();
+      else if ((e.key === "a" || e.key === "A") && aiEnabled) { e.preventDefault(); setCopilotOpen(true); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [bucket, ledger]);
+  }, [bucket, ledger, copilotOpen, aiEnabled]);
 
   const hour = now.getHours();
   const greeting = hour < 5 ? "Working late" : hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -724,6 +751,12 @@ function Dashboard() {
                   <option key={c} value={c}>{CURRENCIES[c]} {c}</option>
                 ))}
               </select>
+              {aiEnabled && (
+                <button onClick={() => askCopilot()} title="Ask Budget Copilot (A)"
+                  className="ai-pill hidden sm:inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-sm font-semibold text-white">
+                  <Sparkles size={15} /> Copilot
+                </button>
+              )}
               <ThemeToggle />
               {user?.email && (
                 <div className="hidden md:flex items-center gap-2 pl-3 ml-1 border-l border-line">
@@ -929,6 +962,8 @@ function Dashboard() {
         <section className="grid grid-cols-1 lg:grid-cols-5 gap-4">
           {/* Left: add + list */}
           <div className="lg:col-span-3 space-y-4">
+            {aiEnabled && <AiQuickAdd fmt={fmt} onCreated={ingestCreated} toast={toast} />}
+
             <div className="card p-5 sm:p-6 animate-fade-up" style={{ "--d": "200ms" }}>
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-display font-semibold text-ink text-lg">Quick add</h2>
@@ -1128,7 +1163,7 @@ function Dashboard() {
               <div className="absolute -top-20 -right-20 w-48 h-48 rounded-full blur-3xl opacity-25" style={GRADIENT} />
               <div className="relative flex items-center gap-2.5 mb-4">
                 <div className="w-8 h-8 rounded-lg flex items-center justify-center text-white shadow-glow" style={GRADIENT}><Sparkles size={16} /></div>
-                <div>
+                <div className="flex-1 min-w-0">
                   <h2 className="font-display font-semibold text-ink text-lg leading-tight">Smart insights</h2>
                   <p className="text-[11px] text-faint">Worked out from your entries, on this device</p>
                 </div>
@@ -1140,7 +1175,18 @@ function Dashboard() {
                   {insights.map((ins, i) => <InsightRow key={`${monthParam(current)}-${ins.title}`} {...ins} delay={`${i * 70}ms`} />)}
                 </ul>
               )}
+              {aiEnabled && !loading && (
+                <button onClick={() => askCopilot(`Give me a full review of ${monthLabel(current)}: what went well, what to watch, and 3 concrete actions for the rest of the month.`)}
+                  className="ai-pill relative mt-4 w-full inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-semibold text-white">
+                  <Bot size={16} /> Get an AI review of {current.toLocaleString("default", { month: "long" })}
+                </button>
+              )}
             </div>
+
+            <RecurringCard fmt={fmt} sym={sym} month={monthParam(current)} monthName={current.toLocaleString("default", { month: "long" })}
+              onTxnCreated={ingestCreated} toast={toast} delay="250ms" />
+
+            <GoalsCard fmt={fmt} sym={sym} month={monthParam(current)} onTxnCreated={ingestCreated} toast={toast} delay="270ms" />
 
             <div className="card p-5 sm:p-6 animate-fade-up" style={{ "--d": "280ms" }}>
               <h2 className="font-display font-semibold text-ink text-lg mb-4">Spending by category</h2>
@@ -1211,7 +1257,7 @@ function Dashboard() {
             <Link href="/account/delete" className="hover:text-rose-500 hover:underline">Delete account</Link>
           </p>
           <p className="hidden sm:flex text-[11px] text-faint items-center justify-center gap-1.5">
-            <Keyboard size={12} /> <kbd className="kbd">←</kbd><kbd className="kbd">→</kbd> months · <kbd className="kbd">N</kbd> new entry · <kbd className="kbd">/</kbd> search · <kbd className="kbd">T</kbd> this month
+            <Keyboard size={12} /> <kbd className="kbd">←</kbd><kbd className="kbd">→</kbd> months · <kbd className="kbd">N</kbd> new entry · <kbd className="kbd">/</kbd> search · <kbd className="kbd">T</kbd> this month{aiEnabled && <> · <kbd className="kbd">A</kbd> Copilot</>}
           </p>
         </footer>
       </div>
@@ -1244,6 +1290,18 @@ function Dashboard() {
           onDelete={deleteLedgerEntry}
           fmt={fmt}
         />
+      )}
+
+      {aiEnabled && (
+        <>
+          <button onClick={() => askCopilot()} aria-label="Open Budget Copilot"
+            className={`ai-fab fixed z-30 bottom-5 right-5 w-14 h-14 rounded-2xl flex items-center justify-center text-white transition-all duration-300 ${copilotOpen ? "scale-0 opacity-0" : "scale-100 opacity-100"}`}>
+            <Sparkles size={22} />
+          </button>
+          <CopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)}
+            month={monthParam(current)} monthName={monthLabel(current)}
+            pendingPrompt={copilotPrompt} onPromptUsed={() => setCopilotPrompt("")} />
+        </>
       )}
     </div>
   );

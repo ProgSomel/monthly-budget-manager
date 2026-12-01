@@ -17,3 +17,17 @@ services:
         sync: false # e.g. https://your-site.vercel.app (comma-separate several)
       - key: JWT_SECRET
         generateValue: true
+      - key: ANTHROPIC_API_KEY
+        sync: false # optional: enables the AI features
+      - key: NODE_ENV
+        value: production
+      - key: SMTP_HOST
+        sync: false # for "Forgot password" emails, e.g. smtp.gmail.com
+      - key: SMTP_PORT
+        sync: false # e.g. 465
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false # e.g. Budget Manager <you@gmail.com>
