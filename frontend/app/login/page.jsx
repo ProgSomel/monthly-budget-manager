@@ -41,7 +41,7 @@ export default function LoginPage() {
           <div className="w-9 h-9 rounded-lg bg-teal-800 flex items-center justify-center">
             <Wallet size={18} className="text-teal-50" />
           </div>
-          <h1 className="text-xl font-bold text-slate-800 tracking-tight" style={display}>Ledger</h1>
+          <h1 className="text-xl font-bold text-slate-800 tracking-tight" style={display}>Budget Manager</h1>
         </div>
 
         <form onSubmit={onSubmit} className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm">

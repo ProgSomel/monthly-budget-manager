@@ -588,14 +588,14 @@ export default function BudgetManager() {
         </div>
 
         {/* Header */}
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-teal-800 flex items-center justify-center">
+        <div className="flex items-center justify-between gap-3 mb-6">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-teal-800 flex items-center justify-center flex-shrink-0">
               <Wallet size={18} className="text-teal-50" />
             </div>
-            <h1 className="text-xl font-bold text-slate-800 tracking-tight" style={display}>Ledger</h1>
+            <h1 className="text-lg sm:text-xl font-bold text-slate-800 tracking-tight truncate" style={display}>Budget Manager</h1>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-shrink-0">
             {user?.email && (
               <span className="hidden sm:inline text-sm text-slate-500 truncate max-w-[160px]">{user.email}</span>
             )}

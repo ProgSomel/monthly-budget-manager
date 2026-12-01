@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-export const metadata = { title: "Privacy Policy — Ledger" };
+export const metadata = { title: "Privacy Policy — Budget Manager" };
 
 const UPDATED = "December 1, 2026";
 
@@ -15,8 +15,8 @@ export default function PrivacyPage() {
         <p className="text-xs text-slate-400 mb-4">Last updated {UPDATED}</p>
 
         <p>
-          This policy covers Ledger (Monthly Budget Manager), available on the web and as the
-          Android app &ldquo;Budget Manager&rdquo;. It explains what data the service stores and why.
+          This policy covers Budget Manager, available on the web and as an
+          Android app. It explains what data the service stores and why.
         </p>
 
         <h2 className={h2}>What we collect</h2>
@@ -59,7 +59,7 @@ export default function PrivacyPage() {
         </p>
 
         <p className="mt-8">
-          <Link href="/" className="text-teal-700 font-medium hover:underline">← Back to Ledger</Link>
+          <Link href="/" className="text-teal-700 font-medium hover:underline">← Back to Budget Manager</Link>
         </p>
       </article>
     </div>
