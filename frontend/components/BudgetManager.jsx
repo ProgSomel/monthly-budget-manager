@@ -7,6 +7,7 @@ import {
   Layers, Sparkles, Search, Download, Target, Utensils, Home, Car, Zap, ShoppingBag, HeartPulse,
   Clapperboard, Briefcase, Laptop, Gift, Tag, Wand2, AlertTriangle, ThumbsUp, Lightbulb, Flame,
   CalendarDays, Keyboard, ShieldCheck, Inbox, Bitcoin, Building2, Landmark, Bot,
+  Calculator as CalculatorIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { api } from "@/lib/api";
@@ -16,6 +17,7 @@ import { Aurora, Logo, AnimatedNumber, ThemeToggle, Modal, CloseButton, Progress
 import { DonutChart, TrendChart } from "./charts";
 import { AiQuickAdd, CopilotDrawer, useAiStatus } from "./ai";
 import { GoalsCard, RecurringCard } from "./planning";
+import Calculator from "./Calculator";
 
 
 const CATEGORIES = {
@@ -700,6 +702,13 @@ function Dashboard() {
   const amountRef = useRef(null);
   const searchRef = useRef(null);
 
+  const [calcOpen, setCalcOpen] = useState(false);
+  const applyCalcAmount = (n) => {
+    setAmount(String(n));
+    setCalcOpen(false);
+    setTimeout(() => amountRef.current?.focus(), 0);
+  };
+
   const aiEnabled = useAiStatus();
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotPrompt, setCopilotPrompt] = useState("");
@@ -708,7 +717,7 @@ function Dashboard() {
   // Keyboard shortcuts (ignored while typing or when a modal is open).
   useEffect(() => {
     const onKey = (e) => {
-      if (bucket || ledger || copilotOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (bucket || ledger || copilotOpen || calcOpen || e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key === "ArrowLeft") shiftMonth(-1);
@@ -716,11 +725,12 @@ function Dashboard() {
       else if (e.key === "n" || e.key === "N") { e.preventDefault(); amountRef.current?.focus(); }
       else if (e.key === "/") { e.preventDefault(); searchRef.current?.focus(); }
       else if (e.key === "t" || e.key === "T") goToday();
+      else if (e.key === "c" || e.key === "C") { e.preventDefault(); setCalcOpen(true); }
       else if ((e.key === "a" || e.key === "A") && aiEnabled) { e.preventDefault(); setCopilotOpen(true); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [bucket, ledger, copilotOpen, aiEnabled]);
+  }, [bucket, ledger, copilotOpen, calcOpen, aiEnabled]);
 
   const hour = now.getHours();
   const greeting = hour < 5 ? "Working late" : hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -757,6 +767,10 @@ function Dashboard() {
                   <Sparkles size={15} /> Copilot
                 </button>
               )}
+              <button onClick={() => setCalcOpen(true)} aria-label="Open calculator" title="Calculator (C)"
+                className="btn-ghost hidden sm:inline-flex w-9 h-9">
+                <CalculatorIcon size={16} />
+              </button>
               <ThemeToggle />
               {user?.email && (
                 <div className="hidden md:flex items-center gap-2 pl-3 ml-1 border-l border-line">
@@ -999,7 +1013,11 @@ function Dashboard() {
                 <input ref={amountRef} type="number" inputMode="decimal" placeholder="0.00" value={amount} aria-label="Amount"
                   onChange={(e) => setAmount(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && addTxn()}
-                  className="field num pl-11 py-3.5 text-2xl font-semibold" />
+                  className="field num pl-11 pr-14 py-3.5 text-2xl font-semibold" />
+                <button type="button" onClick={() => setCalcOpen(true)} aria-label="Work out the amount" title="Calculator (C)"
+                  className="icon-btn absolute right-2.5 top-1/2 -translate-y-1/2 w-10 h-10">
+                  <CalculatorIcon size={18} />
+                </button>
               </div>
 
               {/* One-tap category chips */}
@@ -1257,7 +1275,7 @@ function Dashboard() {
             <Link href="/account/delete" className="hover:text-rose-500 hover:underline">Delete account</Link>
           </p>
           <p className="hidden sm:flex text-[11px] text-faint items-center justify-center gap-1.5">
-            <Keyboard size={12} /> <kbd className="kbd">←</kbd><kbd className="kbd">→</kbd> months · <kbd className="kbd">N</kbd> new entry · <kbd className="kbd">/</kbd> search · <kbd className="kbd">T</kbd> this month{aiEnabled && <> · <kbd className="kbd">A</kbd> Copilot</>}
+            <Keyboard size={12} /> <kbd className="kbd">←</kbd><kbd className="kbd">→</kbd> months · <kbd className="kbd">N</kbd> new entry · <kbd className="kbd">/</kbd> search · <kbd className="kbd">T</kbd> this month · <kbd className="kbd">C</kbd> calculator{aiEnabled && <> · <kbd className="kbd">A</kbd> Copilot</>}
           </p>
         </footer>
       </div>
@@ -1290,6 +1308,10 @@ function Dashboard() {
           onDelete={deleteLedgerEntry}
           fmt={fmt}
         />
+      )}
+
+      {calcOpen && (
+        <Calculator initial={parseFloat(amount) > 0 ? amount : ""} fmt={fmt} onUse={applyCalcAmount} onClose={() => setCalcOpen(false)} />
       )}
 
       {aiEnabled && (
